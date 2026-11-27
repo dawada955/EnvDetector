@@ -63,7 +63,9 @@ async function main() {
     await until("!!document.getElementById('result') && !document.getElementById('result').hidden");
     assert.equal(await evaluate("document.getElementById('setup-page').hidden"), true);
     assert.match(await evaluate("document.getElementById('title').textContent"), /还没换干净/);
-    assert.equal(await evaluate("document.querySelectorAll('#cards .card').length"), 4);
+    assert.equal(await evaluate("document.querySelectorAll('#cards .card').length"), 6);
+    assert.match(await evaluate("document.getElementById('cards').textContent"), /网络归属/);
+    assert.match(await evaluate("document.getElementById('cards').textContent"), /连接特征/);
     assert.match(await evaluate("document.getElementById('evidence-list').textContent"), /会话还在/);
     for (const [width, height] of [[1366, 768], [1280, 720], [390, 844], [375, 667]]) {
       await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 760 });

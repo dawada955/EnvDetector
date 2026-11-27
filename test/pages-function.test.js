@@ -53,31 +53,41 @@ class FakeD1 {
 }
 
 const handlerPromise = import('../src/pages-check.mjs').then(module => module.onRequestPost);
-function makeRequest(body, headers = {}) {
-  return new Request('https://example.pages.dev/api/check', {
+function makeRequest(body, headers = {}, cf = {}) {
+  const request = new Request('https://example.pages.dev/api/check', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body)
   });
+  Object.defineProperty(request, 'cf', { value: cf });
+  return request;
 }
 
 test('Pages check stores baseline in D1 and compares Cloudflare visitor IP', async () => {
   const onRequestPost = await handlerPromise;
   const DB = new FakeD1();
   const batch = 'a'.repeat(32);
-  const baseline = await onRequestPost({ request: makeRequest({ batch, mode: 'create', signals: { ua: 'Original', publicIp: '198.51.100.5' } }, { 'CF-Connecting-IP': '203.0.113.1' }), env: { DB } });
+  const baseline = await onRequestPost({ request: makeRequest({ batch, mode: 'create', signals: { ua: 'Original', publicIp: '198.51.100.5', networkProvider: 'spoofed', tlsVersion: 'spoofed' } }, { 'CF-Connecting-IP': '203.0.113.1' }, { asn: 64500, asOrganization: 'Example ISP', country: 'CN', regionCode: 'SH', colo: 'SHA', timezone: 'Asia/Shanghai', httpProtocol: 'HTTP/2', clientTcpRtt: 32, tlsVersion: 'TLSv1.3', tlsClientCiphersSha1: 'cipher-hash', tlsClientExtensionsSha1: 'extension-hash' }), env: { DB } });
   assert.equal(baseline.status, 200);
   const first = await baseline.json();
   assert.equal(first.baselineCreated, true);
   assert.equal(first.signals.publicIp, '203.0.113.1');
+  assert.equal(first.signals.networkProvider, 'AS64500 · Example ISP');
+  assert.equal(first.signals.networkRegion, 'CN · SH');
+  assert.equal(first.signals.tlsVersion, 'TLSv1.3');
+  assert.equal(first.signals.tlsClientCiphersSha1, 'cipher-hash');
+  assert.equal(first.networkDiagnostics.rttMs, 32);
   assert.equal(first.networkSource, 'pages');
   assert.match(baseline.headers.get('set-cookie'), /Secure/);
   assert.equal(DB.batches.size, 1);
 
-  const comparison = await onRequestPost({ request: makeRequest({ batch, mode: 'compare', signals: { ua: 'Changed', publicIp: '203.0.113.1' } }, { 'CF-Connecting-IP': '203.0.113.2' }), env: { DB } });
+  const comparison = await onRequestPost({ request: makeRequest({ batch, mode: 'compare', signals: { ua: 'Changed', publicIp: '203.0.113.1', networkProvider: 'spoofed', tlsVersion: 'spoofed' } }, { 'CF-Connecting-IP': '203.0.113.2' }, { asn: 64501, asOrganization: 'Different ISP', country: 'US', regionCode: 'CA', colo: 'LAX', httpProtocol: 'HTTP/3', clientQuicRtt: 70, tlsVersion: 'TLSv1.2', tlsClientCiphersSha1: 'other-cipher', tlsClientExtensionsSha1: 'other-extension' }), env: { DB } });
   assert.equal(comparison.status, 200);
   const result = await comparison.json();
   assert.equal(result.signals.publicIp, '203.0.113.2');
+  assert.equal(result.signals.networkProvider, 'AS64501 · Different ISP');
+  assert.equal(result.signals.tlsVersion, 'TLSv1.2');
+  assert.equal(result.networkDiagnostics.rttMs, 70);
   assert.equal(result.result.rows.find(row => row.key === 'publicIp').state, 'changed');
   assert.equal(result.result.evidence.session, false);
 });

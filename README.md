@@ -11,9 +11,10 @@
 ## 检查范围
 
 - 浏览器提交 UA、语言、时区、屏幕、硬件、Canvas 和 WebGL 等可读取特征。
-- 公网 IP 由 Pages Function 从 Cloudflare 提供的 `CF-Connecting-IP` 请求头读取，不信任浏览器提交的 IP 字段。
+- 公网 IP 由 Pages Function 从 Cloudflare 提供的 `CF-Connecting-IP` 请求头读取，不信任浏览器提交的 IP 字段；同时比较 Cloudflare 提供的 ASN/运营商、国家/地区和部分 TLS 握手摘要。
+- Cloudflare 接入点、连接往返延迟、HTTP 协议和 IP 归属时区作为诊断信息展示，不计入可疑度；缺失的网络元数据不计分。
 - 只检查本站会话、本站 localStorage / IndexedDB 标记及本页可读取的浏览器信息；不读取其他网站账号或存储，也不读取系统 DNS、MAC、定位、文件、摄像头或麦克风。
-- 这项服务经 Cloudflare 边缘接收请求，能看到 HTTP 层访客 IP 和请求特征，不能取得访客到 Cloudflare 之间的原始 TCP/TLS 指纹，也不代表其他网站的识别结果。
+- 这项服务经 Cloudflare 边缘接收请求，可取得该平台提供的网络元数据与部分 TLS 摘要；拿不到访客的原始网络数据包或完整 TLS 指纹，也不代表其他网站的识别结果。
 - 基线和会话记录有效期为 30 天；收到新的检测请求时清理已过期记录。检测链接可查看对应基线，请勿公开分享。
 
 可疑度是辅助判断。相同 IP 或浏览器特征不证明是同一用户；缺失项不计分。

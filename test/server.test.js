@@ -19,9 +19,10 @@ test('HTTP workflow: baseline, original session, clean environment, validation',
     assert.equal(unknown.response.status, 404);
     assert.equal(fs.existsSync(process.env.DATA_FILE), false);
     const batch = 'a'.repeat(32);
-    const first = await check({ batch, signals: { ua: 'Original', publicIp: '198.51.100.8' } }, null, { 'CF-Connecting-IP': '203.0.113.1' });
+    const first = await check({ batch, signals: { ua: 'Original', publicIp: '198.51.100.8', networkProvider: 'spoofed', tlsVersion: 'spoofed' } }, null, { 'CF-Connecting-IP': '203.0.113.1' });
     assert.equal(first.data.baselineCreated, true); assert.equal(first.data.result, null); assert.equal(first.data.signals.ip, null);
     assert.equal(first.data.signals.publicIp, '203.0.113.1');
+    assert.equal(first.data.signals.networkProvider, null); assert.equal(first.data.signals.tlsVersion, null);
     assert.match(first.response.headers.get('content-security-policy'), /connect-src 'self'/);
     const cookie = first.response.headers.get('set-cookie').split(';')[0]; assert.match(cookie, /env_session=/);
     const again = await check({ batch, signals: { ua: 'Original' }, marker: first.data.markerToWrite }, cookie, { 'CF-Connecting-IP': '203.0.113.1' });

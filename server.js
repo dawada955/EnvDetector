@@ -37,9 +37,10 @@ const server = http.createServer(async (req, res) => {
     const input = JSON.parse(raw);
     if (!/^[a-f0-9]{32}$/.test(input.batch || '')) return reply(res, 400, { error: '测试编号格式无效' });
     const signals = {};
+    const edgeOnlySignals = new Set(['publicIp', 'networkProvider', 'networkRegion', 'edgeColo', 'edgeTimezone', 'httpProtocol', 'clientAcceptEncoding', 'tlsVersion', 'tlsClientCiphersSha1', 'tlsClientExtensionsSha1']);
     for (const [key] of fields) {
       const v = input.signals?.[key];
-      signals[key] = typeof v === 'string' && v.length <= 2048 ? v : null;
+      signals[key] = edgeOnlySignals.has(key) ? null : typeof v === 'string' && v.length <= 2048 ? v : null;
     }
     signals.ip = null;
     const cloudflareIp = req.headers['cf-connecting-ip'];
@@ -68,7 +69,7 @@ const server = http.createServer(async (req, res) => {
     const networkNote = networkSource === 'pages'
       ? '公网 IP 来自 Cloudflare Pages 收到的 CF-Connecting-IP；两次访问本站时可直接比较。'
       : '当前部署没有提供可信的公网 IP；该项不计分。';
-    reply(res, 200, { baselineCreated: !baseline, baselineAt: db.batches[input.batch].createdAt, result, signals, markerToWrite: baseline ? null : newMarker, networkSource, networkNote }, !baseline || validSession ? { 'Set-Cookie': `env_session=${nextToken}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000${secureCookie ? '; Secure' : ''}` } : {});
+    reply(res, 200, { baselineCreated: !baseline, baselineAt: db.batches[input.batch].createdAt, result, signals, markerToWrite: baseline ? null : newMarker, networkSource, networkNote, networkDiagnostics: { colo: null, rttMs: null } }, !baseline || validSession ? { 'Set-Cookie': `env_session=${nextToken}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000${secureCookie ? '; Secure' : ''}` } : {});
   } catch (e) { reply(res, e instanceof SyntaxError ? 400 : 500, { error: e instanceof SyntaxError ? '数据格式错误' : '检测失败，请重试或检查服务日志' }); console.error(e.message); }
 });
 if (require.main === module) server.listen(Number(process.env.PORT) || 3000, process.env.HOST || '127.0.0.1', () => console.log('环境侦测器：http://localhost:' + (process.env.PORT || 3000)));

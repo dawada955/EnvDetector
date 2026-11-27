@@ -51,13 +51,12 @@ function card(group, data) {
   const d = document.createElement('div'); d.className = 'card'; d.dataset.state = group.state;
   let brief;
   if (group.id === 'session') brief = group.matches.length ? group.matches.join('、') : '原会话与标记未验证到';
-  else if (group.id === 'network') { const ip = data.result.rows.find(r => r.key === 'publicIp'); brief = (ip.before ?? '未获取') + ' → ' + (ip.after ?? '未获取'); }
+  else if (group.id === 'network_ip') { const ip = data.result.rows.find(r => r.key === 'publicIp'); brief = (ip.before ?? '未获取') + ' → ' + (ip.after ?? '未获取'); }
   else brief = group.matches.length + ' 项相同 · ' + group.changes.length + ' 项变化';
   for (const [tag, cls, text] of [['span', 'category', group.label], ['strong', '', group.status], ['p', 'brief', brief]]) { const el = document.createElement(tag); el.className = cls; el.textContent = text; d.append(el); }
   return d;
 }
-const categoryFor = key => ['publicIp', 'ip'].includes(key) ? '网络出口' : ['ua', 'language', 'timezone'].includes(key) ? '浏览器设置' : '设备样子';
-const signalLabels = { ua: '浏览器 UA', platform: '平台', language: '语言', timezone: '时区', screen: '屏幕', ratio: '像素比', cores: '逻辑处理器', memory: '设备内存', touch: '触控点', canvas: 'Canvas 摘要', gpu: 'WebGL 渲染器', ip: '网络连接地址', publicIp: '公网 IP' };
+const categoryFor = key => ['publicIp', 'ip', 'networkProvider', 'networkRegion', 'edgeColo', 'edgeTimezone', 'httpProtocol', 'clientAcceptEncoding', 'tlsVersion', 'tlsClientCiphersSha1', 'tlsClientExtensionsSha1'].includes(key) ? '网络线索' : ['ua', 'language', 'timezone'].includes(key) ? '浏览器设置' : '设备样子';
 function render(data) {
   const r = data.result;
   $('result').hidden = false; $('report-details').hidden = false;
@@ -99,6 +98,11 @@ async function runCheck() {
       if (!data.result) throw Error('未找到原环境，请返回首页开始检查');
       render(data); $('network').textContent = data.signals.publicIp ? '本站看到的公网 IP：' + data.signals.publicIp : '本站未获取到公网 IP，其他检测正常。';
       const networkDetail = document.createElement('p'); networkDetail.className = 'evidence-item'; networkDetail.textContent = data.networkNote; $('evidence-list').append(networkDetail);
+      const diagnostics = data.networkDiagnostics || {};
+      const diagnosticParts = [];
+      if (diagnostics.colo) diagnosticParts.push('Cloudflare 接入点 ' + diagnostics.colo);
+      if (Number.isFinite(diagnostics.rttMs)) diagnosticParts.push('本次连接往返约 ' + diagnostics.rttMs + ' ms');
+      if (diagnosticParts.length) { const line = document.createElement('p'); line.className = 'evidence-item'; line.textContent = '连接诊断（不计可疑度）：' + diagnosticParts.join(' · '); $('evidence-list').append(line); }
       status.textContent = '对比完成'; document.title = '对比结果 · 换境看看';
     } else {
       baselineReady = true;

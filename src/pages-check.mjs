@@ -83,14 +83,32 @@ export async function onRequestPost({ request, env }) {
     if (input.mode === 'compare' && !baseline) return json({ error: '未找到原环境，请返回首页新建测试' }, 404);
 
     const signals = {};
+    const cloudflareSignalKeys = new Set([
+      'publicIp', 'networkProvider', 'networkRegion', 'edgeColo', 'edgeTimezone', 'httpProtocol',
+      'clientAcceptEncoding', 'tlsVersion', 'tlsClientCiphersSha1', 'tlsClientExtensionsSha1'
+    ]);
     for (const [key] of fields) {
       const value = input.signals?.[key];
-      signals[key] = typeof value === 'string' && value.length <= 2048 ? value : null;
+      signals[key] = cloudflareSignalKeys.has(key) ? null : typeof value === 'string' && value.length <= 2048 ? value : null;
     }
-    // The edge supplies this header. Never trust a browser-submitted IP value.
+    // Cloudflare supplies these values at the edge. Never trust browser-submitted network metadata.
     const visitorIp = request.headers.get('cf-connecting-ip');
-    signals.ip = null;
     signals.publicIp = validIp(visitorIp) ? visitorIp : null;
+    const cf = request.cf || {};
+    const cfText = value => typeof value === 'string' && value.trim() ? value.trim().slice(0, 128) : null;
+    const asn = Number.isInteger(cf.asn) && cf.asn > 0 ? `AS${cf.asn}` : null;
+    const organization = cfText(cf.asOrganization);
+    signals.networkProvider = [asn, organization].filter(Boolean).join(' · ') || null;
+    signals.networkRegion = [cfText(cf.country), cfText(cf.regionCode)].filter(Boolean).join(' · ') || null;
+    signals.edgeColo = cfText(cf.colo);
+    signals.edgeTimezone = cfText(cf.timezone);
+    signals.httpProtocol = cfText(cf.httpProtocol);
+    signals.clientAcceptEncoding = cfText(cf.clientAcceptEncoding);
+    signals.tlsVersion = cfText(cf.tlsVersion);
+    signals.tlsClientCiphersSha1 = cfText(cf.tlsClientCiphersSha1);
+    signals.tlsClientExtensionsSha1 = cfText(cf.tlsClientExtensionsSha1);
+    const rtt = Number.isFinite(cf.clientTcpRtt) ? cf.clientTcpRtt : cf.clientQuicRtt;
+    const rttMs = Number.isFinite(rtt) && rtt >= 0 ? Math.round(rtt) : null;
 
     let baselineCreated = false;
     let markerToWrite = null;
@@ -121,8 +139,8 @@ export async function onRequestPost({ request, env }) {
     }
 
     const networkNote = signals.publicIp
-      ? '公网 IP 来自 Cloudflare Pages 收到的 CF-Connecting-IP；两次访问本站时可直接比较。'
-      : 'Cloudflare Pages 未提供可用的访客 IP；该项不计分。';
+      ? '出口 IP 来自 Cloudflare 边缘；网络归属和 TLS 摘要是辅助线索，不代表访问者身份。'
+      : '当前运行环境未提供可用的访客 IP；相关项目不计分。';
     const headers = setCookie ? { 'Set-Cookie': setCookie } : {};
     return json({
       baselineCreated,
@@ -131,7 +149,8 @@ export async function onRequestPost({ request, env }) {
       signals,
       markerToWrite: baselineCreated ? markerToWrite : null,
       networkSource: signals.publicIp ? 'pages' : null,
-      networkNote
+      networkNote,
+      networkDiagnostics: { colo: signals.edgeColo, rttMs }
     }, 200, headers);
   } catch (error) {
     console.error('Pages check failed:', error?.message || error);

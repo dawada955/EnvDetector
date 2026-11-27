@@ -2,3 +2,5 @@
 
 /* A focused next step, centered on both desktop and mobile. */
 #toast{inset:0;margin:auto;transform:none;color:var(--ink);max-height:calc(100dvh - 32px);overflow-y:auto;box-shadow:0 24px 90px #6a351d40}#toast::backdrop{background:#61391340;backdrop-filter:blur(3px)}#toast-copy:focus-visible{outline:3px solid #a24d1b;outline-offset:4px}#toast-link{box-sizing:border-box}
+
+@media(max-width:760px){.page-heading{margin:16px 0 8px}.report-status{margin-bottom:10px}.result{padding:14px}.reason{margin:10px 0}.cards{gap:8px}.card{padding:9px}.card strong{font-size:13px;margin:5px 0}.card .brief{font-size:9px;line-height:1.35}}
