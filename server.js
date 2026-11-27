@@ -17,7 +17,7 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' stun:; img-src 'self' data: https://*.t.dnsleak.dev; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   const url = new URL(req.url, 'http://localhost');
-  if (req.method === 'GET' && ['/', '/app.js', '/style.css'].includes(url.pathname)) {
+  if (req.method === 'GET' && ['/', '/app.js', '/evaluate.js', '/style.css'].includes(url.pathname)) {
     const name = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
     const file = path.join(root, 'public', name);
     res.writeHead(200, { 'Content-Type': mime[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });

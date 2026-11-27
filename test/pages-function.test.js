@@ -33,6 +33,28 @@ test('local or non-Cloudflare requests do not trust a forged visitor-IP header',
   assert.equal(data.diagnostics.source, null);
 });
 
+test('VPN intelligence is only queried for the result view and reports VPN/proxy flags', async () => {
+  const { onRequestGet } = await handlersPromise;
+  const originalFetch = global.fetch;
+  global.fetch = async url => {
+    assert.equal(String(url), 'https://proxycheck.io/v2/203.0.113.12?vpn=1&asn=1&key=test-key');
+    return Response.json({ status: 'ok', '203.0.113.12': { proxy: 'yes', type: 'VPN', operator: 'Example VPN', provider: 'Example Network', country: 'CN' } });
+  };
+  try {
+    const response = await onRequestGet({
+      request: request('https://example.pages.dev/api/check?vpn=1', { 'CF-Connecting-IP': '203.0.113.12' }, { asn: 64500 }),
+      env: { PROXYCHECK_API_KEY: 'test-key' }
+    });
+    const data = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(data.vpn.status, 'flagged');
+    assert.equal(data.vpn.vpn, true);
+    assert.equal(data.vpn.service, 'Example VPN');
+    assert.equal(data.vpn.provider, 'Example Network');
+    assert.equal(data.vpn.source, 'proxycheck.io');
+  } finally { global.fetch = originalFetch; }
+});
+
 test('DNS start proxies one-use hostnames and omits the probe caller address', async () => {
   const { onRequestDnsStart } = await handlersPromise;
   const originalFetch = global.fetch;

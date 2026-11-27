@@ -4,51 +4,44 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>换境看看 · 网络体检</title>
+  <title>换境看看</title>
   <link rel="stylesheet" href="/style.css">
+  <script src="/evaluate.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
 <main>
-  <header><a class="brand" href="/">◈ <span>换境看看</span></a><span class="badge">ONE-TIME NETWORK CHECK</span></header>
-  <section class="hero">
+  <header><a class="brand" href="/">◈ <span>换境看看</span></a><span class="badge">ENV OBSERVER</span></header>
+  <section id="setup-page" class="setup-page">
     <div class="hero-mark" aria-hidden="true">◎</div>
-    <p class="eyebrow">一键检查当前网络路径</p>
-    <h1>这次流量都走 VPN 了吗？</h1>
-    <p class="intro">同时检查本站出口、WebRTC/STUN、DNS 解析和浏览器环境。</p>
-    <button id="check" class="primary"><span id="check-label">开始一次检测</span><span class="button-arrow" aria-hidden="true">↗</span></button>
-    <p id="status" class="setup-status" role="status" aria-live="polite">检测结果只在本页显示，不建立本站历史记录</p>
-    <p class="privacy">检测会连接 Google STUN 和 DNSLeak.dev。STUN 服务可见其收到的连接地址；DNSLeak.dev 可见解析器信息，结果在其内存中保留最多 10 分钟。</p>
+    <p class="eyebrow">换个环境，再看看。</p>
+    <h1>这次换得干净吗？</h1>
+    <p class="intro">先记下当前环境，切换后打开链接，自动比对身份和 VPN 线索。</p>
+    <button id="check" class="primary"><span id="check-label">开始比对</span><span class="button-arrow" aria-hidden="true">↗</span></button>
+    <p id="setup-status" class="setup-status" role="status" aria-live="polite">点击后生成检测链接</p>
+    <div class="journey"><span><b>1</b> 记录当前环境</span><i>→</i><span><b>2</b> 复制链接</span><i>→</i><span><b>3</b> 换环境打开</span></div>
+    <p class="privacy">链接包含本次环境信息，请勿公开分享；本站不保存基线。</p>
   </section>
-
-  <section id="report" class="report" hidden>
-    <div class="report-heading"><div><p class="eyebrow">本次检测报告</p><h2 id="summary-title">正在汇总…</h2><p id="summary-copy"></p></div><button id="run-again" class="secondary">再测一次</button></div>
-    <div id="result-cards" class="result-cards"></div>
-
-    <section class="detail-block">
-      <div class="section-heading"><h2>网络归属与连接</h2><span>Cloudflare 入口观察</span></div>
-      <div id="network-details" class="detail-grid"></div>
+  <section id="comparison-page" hidden>
+    <div class="page-heading"><div><p class="eyebrow">ENVIRONMENT REPORT</p><h1>这次换得干净吗？</h1></div><a href="/" class="new-link">再建一条链接 ↗</a></div>
+    <p id="status" class="report-status" role="status" aria-live="polite">正在自动对比…</p>
+    <button id="retry" hidden>重试</button>
+    <section id="result" class="result" hidden><div class="result-head"><div><h2 id="title"></h2><p id="subtitle"></p></div><div class="rating"><span>关联可疑度</span><strong id="score">—</strong></div></div><p id="reason" class="reason"></p><div class="cards" id="cards"></div><p id="network" class="network-note"></p></section>
+    <section id="report-details" class="extended" hidden>
+      <section class="detail-block"><div class="section-heading"><h2>哪里还像原来的？</h2><span>逐类说明</span></div><div id="evidence-list" class="evidence-list"></div></section>
+      <section id="signal-details" class="detail-block"><div class="section-heading"><h2>全部指标</h2><span>原始基线 → 当前环境</span></div><div class="table-wrap"><table><thead><tr><th>分类 / 指标</th><th>原始基线</th><th>当前环境</th><th>结论</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+      <section class="detail-block help"><h2>关于结果</h2><p>关联可疑度是环境特征相似度，不是对真实身份的确认。VPN 情报命中表示当前出口 IP 被情报库归为 VPN 或代理，不会还原 VPN 前的真实 IP，也可能误判或漏判。</p><p>WebRTC 与 DNS 结果只反映本次浏览器的网络路径；解析器不同不一定是泄漏。缺失结果表示无法判断，不代表检测通过。</p><p>基线放在检测链接片段中，浏览器不会把片段发送给本站服务器；收到链接的人可以查看或转发基线。本站不建立访问者档案，也不写入检测数据库。结果页会把当前出口 IP 发送给 proxycheck.io 查询 VPN/代理线索；WebRTC 会连接 Google STUN，DNS 查询会经过 DNSLeak.dev。</p></section>
     </section>
-
-    <section class="detail-block">
-      <div class="section-heading"><h2>DNS 解析器</h2><span id="dns-count">等待结果</span></div>
-      <p id="dns-summary" class="section-copy"></p>
-      <div id="dns-list" class="resolver-list"></div>
-    </section>
-
-    <section class="detail-block">
-      <div class="section-heading"><h2>浏览器环境</h2><span>仅本次读取</span></div>
-      <div id="browser-details" class="detail-grid"></div>
-    </section>
-
-    <section class="detail-block help">
-      <h2>怎么理解这份结果</h2>
-      <p>HTTP 出口与 WebRTC/STUN 观察到不同的公网地址，说明不同网络路径可能走了不同出口；这提示可能存在分流或 VPN 覆盖不全，但不能单独证明原因。</p>
-      <p>DNS 结果列出本次实际回答查询的解析器。解析器不同不一定是泄漏，因为本站不知道你主动配置了哪家 DNS。结果缺失表示没有测到，不代表安全。</p>
-      <p>本报告是当前浏览器的一次快照，不识别历史访客，也不代表设备上所有应用都使用相同网络路径。本站不写入检测数据库；DNSLeak.dev 会将测试结果在内存中保留最多 10 分钟。</p>
-    </section>
+    <footer>启发式评价 · 不代表其他网站的识别结果</footer>
   </section>
-  <footer>单次网络自测 · 结果只说明本次浏览器实际测到的路径</footer>
 </main>
+<dialog id="toast" aria-labelledby="toast-title" aria-describedby="toast-text" hidden>
+  <button id="toast-close" class="toast-close" aria-label="关闭提示">×</button>
+  <span class="toast-step">下一步</span><h2 id="toast-title">链接准备好了</h2>
+  <p id="toast-text">复制链接，切换环境后打开；身份比对和 VPN 线索会自动显示。</p>
+  <input id="toast-link" aria-label="检测链接" readonly>
+  <button id="toast-copy" class="primary">复制检测链接 <span aria-hidden="true">↗</span></button>
+  <p id="copy-status" class="copy-status" aria-live="polite"></p>
+</dialog>
 </body>
 </html>

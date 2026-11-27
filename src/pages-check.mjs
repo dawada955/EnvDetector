@@ -43,12 +43,50 @@ function cfSignals(request) {
   };
 }
 
-export async function onRequestGet({ request }) {
+async function privacyLookup(ip, apiKey) {
+  if (!ip) return { status: 'unavailable', note: '本站未取得出口 IP，无法查询 VPN 情报。' };
+  const url = new URL(`https://proxycheck.io/v2/${encodeURIComponent(ip)}`);
+  url.searchParams.set('vpn', '1');
+  url.searchParams.set('asn', '1');
+  if (apiKey) url.searchParams.set('key', apiKey);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
+  try {
+    const response = await fetch(url, { headers: { Accept: 'application/json' }, signal: controller.signal, cf: { cacheTtl: 0, cacheEverything: false } });
+    if (!response.ok) return { status: 'unavailable', note: 'VPN 情报服务暂时无法查询。' };
+    const data = await response.json();
+    const row = data[ip];
+    if (!row || !['ok', 'warning'].includes(data.status) || typeof row.proxy !== 'string') return { status: 'unavailable', note: 'VPN 情报服务没有返回可判断的结果。' };
+    const type = text(row.type, 48);
+    const vpn = type?.toLowerCase() === 'vpn' || row.vpn === 'yes';
+    const proxy = row.proxy.toLowerCase() === 'yes';
+    const hosting = type?.toLowerCase() === 'datacenter';
+    return {
+      status: vpn || proxy ? 'flagged' : 'clear',
+      vpn, proxy, anonymous: proxy, hosting,
+      service: text(row.operator || type, 96),
+      provider: text(row.provider, 128),
+      country: text(row.country, 64),
+      source: 'proxycheck.io',
+      note: vpn ? 'IP 情报库把当前出口标记为 VPN；这不能还原 VPN 前的真实 IP。'
+        : proxy ? `IP 情报库把当前出口标记为代理${type ? `（${type}）` : ''}，不等于确认是 VPN。`
+          : 'IP 情报库暂未标记当前出口；未标记不代表一定没有 VPN。'
+    };
+  } catch {
+    return { status: 'unavailable', note: 'VPN 情报服务暂时无法查询。' };
+  } finally { clearTimeout(timeout); }
+}
+
+export async function onRequestGet({ request, env = {} }) {
   const signals = cfSignals(request);
   const cf = request.cf || {};
   const rtt = Number.isFinite(cf.clientTcpRtt) ? cf.clientTcpRtt : cf.clientQuicRtt;
+  const apiKey = env.PROXYCHECK_API_KEY || (typeof process !== 'undefined' ? process.env?.PROXYCHECK_API_KEY : '');
+  const wantsVpn = new URL(request.url).searchParams.get('vpn') === '1';
+  const vpn = wantsVpn ? await privacyLookup(signals.publicIp, apiKey) : { status: 'not-requested' };
   return json({
     signals,
+    vpn,
     diagnostics: {
       rttMs: Number.isFinite(rtt) && rtt >= 0 ? Math.round(rtt) : null,
       source: signals.publicIp ? 'cloudflare-edge' : null

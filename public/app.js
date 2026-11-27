@@ -1,57 +1,227 @@
 'use strict';
 const $ = id => document.getElementById(id);
 let busy = false;
+let pendingLink = '';
+let hasBaseline = location.hash.startsWith('#baseline=');
 
-async function requestJson(url, options = {}, timeoutMs = 12000) {
+async function requestJson(url, timeoutMs = 12000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, { cache: 'no-store', credentials: 'same-origin', ...options, signal: controller.signal });
+    const response = await fetch(url, { cache: 'no-store', credentials: 'same-origin', signal: controller.signal });
     const body = await response.json();
     if (!response.ok) throw new Error(body.error || '请求失败');
     return body;
   } finally { clearTimeout(timer); }
 }
 
-function browserDetails() {
-  const safe = fn => { try { return fn(); } catch { return null; } };
-  return [
-    ['浏览器标识', safe(() => navigator.userAgent)],
-    ['系统平台', safe(() => navigator.userAgentData?.platform || navigator.platform)],
-    ['语言', safe(() => navigator.languages?.join(', ') || navigator.language)],
-    ['浏览器时区', safe(() => Intl.DateTimeFormat().resolvedOptions().timeZone)],
-    ['屏幕 / 像素比', safe(() => `${screen.width} × ${screen.height} / ${devicePixelRatio || 1}x`)],
-    ['逻辑处理器', safe(() => navigator.hardwareConcurrency ? String(navigator.hardwareConcurrency) : null)],
-    ['触控点', safe(() => navigator.maxTouchPoints == null ? null : String(navigator.maxTouchPoints))]
-  ];
+function readValue(signals, key, fn) {
+  try { const value = fn(); signals[key] = value == null || value === '' ? null : String(value).slice(0, 1024); }
+  catch { signals[key] = null; }
 }
 
-function gatherWebRtc(timeoutMs = 8000) {
+async function collectBrowserSignals() {
+  const signals = {};
+  readValue(signals, 'ua', () => navigator.userAgent);
+  readValue(signals, 'platform', () => navigator.userAgentData?.platform || navigator.platform);
+  readValue(signals, 'language', () => navigator.languages?.join(', ') || navigator.language);
+  readValue(signals, 'timezone', () => Intl.DateTimeFormat().resolvedOptions().timeZone);
+  readValue(signals, 'screen', () => `${screen.width} × ${screen.height} / ${screen.colorDepth}bit`);
+  readValue(signals, 'ratio', () => devicePixelRatio);
+  readValue(signals, 'cores', () => navigator.hardwareConcurrency);
+  readValue(signals, 'memory', () => navigator.deviceMemory);
+  readValue(signals, 'touch', () => navigator.maxTouchPoints);
+  readValue(signals, 'gpu', () => {
+    const gl = document.createElement('canvas').getContext('webgl');
+    if (!gl) return null;
+    try { const ext = gl.getExtension('WEBGL_debug_renderer_info'); return ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER); }
+    finally { gl.getExtension('WEBGL_lose_context')?.loseContext(); }
+  });
+  try {
+    const canvas = document.createElement('canvas'); canvas.width = 300; canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#a6edcc'; ctx.fillRect(8, 8, 180, 45); ctx.font = '19px Arial'; ctx.fillStyle = '#123456'; ctx.fillText('Environment 环境 123', 15, 37);
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canvas.toDataURL()));
+    signals.canvas = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('');
+  } catch { signals.canvas = null; }
+  return signals;
+}
+
+function encodeBase64Url(value) {
+  const bytes = new TextEncoder().encode(value);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function decodeBaseline() {
+  if (!hasBaseline) return null;
+  try {
+    const encoded = location.hash.slice('#baseline='.length);
+    if (!encoded || encoded.length > 24000 || !/^[A-Za-z0-9_-]+$/.test(encoded)) return null;
+    const binary = atob(encoded.replace(/-/g, '+').replace(/_/g, '/'));
+    const bytes = Uint8Array.from(binary, ch => ch.charCodeAt(0));
+    const data = JSON.parse(new TextDecoder().decode(bytes));
+    if (data.version !== 1 || !data.signals || typeof data.signals !== 'object' || Array.isArray(data.signals)) return null;
+    const signals = {};
+    for (const [key] of EnvCompare.fields) {
+      const value = data.signals[key];
+      signals[key] = typeof value === 'string' && value.length <= 1024 ? value : null;
+    }
+    return { signals, createdAt: typeof data.createdAt === 'string' ? data.createdAt : null };
+  } catch { return null; }
+}
+
+function testLink(signals) {
+  const url = new URL('/', location.origin);
+  url.hash = 'baseline=' + encodeBase64Url(JSON.stringify({ version: 1, createdAt: new Date().toISOString(), signals }));
+  return url.href;
+}
+
+function openToast(link) {
+  pendingLink = link;
+  $('toast-link').value = link;
+  $('copy-status').textContent = '';
+  $('toast-copy').textContent = '复制检测链接 ↗';
+  $('toast').hidden = false;
+  if (!$('toast').open) $('toast').showModal();
+  $('toast-copy').focus({ preventScroll: true });
+}
+
+function card(group, data) {
+  const item = document.createElement('article'); item.className = 'card'; item.dataset.state = group.state;
+  let brief;
+  if (group.id === 'network_ip') brief = `${data.baseline.signals.publicIp || '未获取'} → ${data.current.publicIp || '未获取'}`;
+  else brief = `${group.matches.length} 项相同 · ${group.changes.length} 项变化`;
+  for (const [tag, cls, value] of [['span', 'category', group.label], ['strong', '', group.status], ['p', 'brief', brief]]) {
+    const el = document.createElement(tag); el.className = cls; el.textContent = value; item.append(el);
+  }
+  return item;
+}
+
+function vpnCard(vpn, rtc, server) {
+  const httpIp = server?.signals?.publicIp;
+  const rtcIps = rtc?.addresses || [];
+  const mismatch = httpIp && rtcIps.some(ip => ip.toLowerCase() !== httpIp.toLowerCase());
+  let status = '情报暂不可用', state = 'unknown';
+  if (vpn?.vpn === true) { status = '命中 VPN 出口线索'; state = 'linked'; }
+  else if (vpn?.proxy === true) { status = '命中代理出口线索'; state = 'similar'; }
+  else if (vpn?.vpn === false) { status = '情报库未标记 VPN'; state = vpn.anonymous || vpn.proxy || vpn.tor || vpn.relay ? 'similar' : 'changed'; }
+  else if (vpn?.anonymous === true) { status = '命中匿名网络线索'; state = 'similar'; }
+  else if (vpn?.anonymous === false) { status = '未命中匿名网络标记'; state = 'changed'; }
+  else if (vpn?.status === 'unconfigured') status = '未配置 IP 情报源';
+  else if (vpn?.status === 'unavailable') status = 'IP 情报查询失败';
+  const details = [];
+  if (vpn?.service) details.push(vpn.service);
+  if (vpn?.provider) details.push(vpn.provider);
+  if (vpn?.country) details.push(vpn.country);
+  if (vpn?.vpn === null && vpn?.anonymous === true) details.push('数据库只提供匿名网络汇总标记');
+  if (mismatch) details.push('WebRTC 与本站出口不同，可能存在分流');
+  else if (httpIp && rtcIps.length) details.push('WebRTC 未观察到不同地址');
+  if (!details.length) details.push(vpn?.note || (rtc?.status === 'unsupported' ? '浏览器不支持 WebRTC 检查' : '需结合下方网络路径线索看'));
+  const item = document.createElement('article'); item.className = 'card'; item.dataset.state = mismatch ? 'similar' : state;
+  for (const [tag, cls, value] of [['span', 'category', 'VPN / 代理线索'], ['strong', '', status], ['p', 'brief', details.join(' · ')]]) {
+    const el = document.createElement(tag); el.className = cls; el.textContent = value; item.append(el);
+  }
+  return item;
+}
+
+const categoryFor = key => ['publicIp', 'networkProvider', 'networkRegion', 'edgeColo', 'edgeTimezone', 'httpProtocol', 'clientAcceptEncoding', 'tlsVersion', 'tlsClientCiphersSha1', 'tlsClientExtensionsSha1'].includes(key) ? '网络线索' : ['ua', 'language', 'timezone'].includes(key) ? '浏览器设置' : '设备样子';
+
+function detail(title, reason, note = '') {
+  const item = document.createElement('article'); item.className = 'evidence-item';
+  const h = document.createElement('h3'); h.textContent = title; item.append(h);
+  const p = document.createElement('p'); p.textContent = reason; item.append(p);
+  if (note) { const sub = document.createElement('p'); sub.className = 'qualifier'; sub.textContent = note; item.append(sub); }
+  return item;
+}
+
+function render(data) {
+  const result = EnvCompare.compare(data.baseline.signals, data.current);
+  $('result').hidden = false; $('report-details').hidden = false;
+  $('title').textContent = result.title;
+  $('score').textContent = result.suspicion;
+  $('subtitle').textContent = `${result.changed} 项变化 · 特征相似度 ${result.similarity ?? '—'}% · 可比较覆盖 ${result.coverage}%`;
+  $('cards').replaceChildren(...result.groups.map(group => card(group, { ...data, baseline: data.baseline })), vpnCard(data.vpn, data.rtc, data.server));
+  const linked = result.groups.filter(group => group.state === 'similar' || group.state === 'linked').map(group => group.label);
+  $('reason').textContent = linked.length ? '还像原来的地方：' + linked.join('、') : '暂时没找到明显关联线索';
+  $('network').textContent = data.server?.signals?.publicIp ? `本站看到的当前公网 IP：${data.server.signals.publicIp}` : '本站未获取到当前公网 IP；这一项不计入可疑度。';
+  $('evidence-list').replaceChildren();
+  for (const group of result.groups) $('evidence-list').append(detail(`${group.label} · ${group.status}`, group.reason, group.note));
+  const vpn = data.vpn || {};
+  const vpnFlags = [['VPN', vpn.vpn], ['代理', vpn.proxy], ['Tor', vpn.tor], ['中继', vpn.relay], ['托管网络', vpn.hosting]]
+    .filter(([, value]) => typeof value === 'boolean').map(([label, value]) => `${label}${value ? '：命中' : '：未命中'}`);
+  $('evidence-list').append(detail('VPN / 代理 IP 情报', vpn.note || '暂未取得情报结果。', [...vpnFlags, vpn.service, vpn.source].filter(Boolean).join(' · ')));
+  const rtcIps = data.rtc?.addresses || [];
+  $('evidence-list').append(detail('WebRTC / STUN', rtcIps.length ? `观察到 ${rtcIps.join('、')}` : '未观察到公网候选地址。', '与本站 HTTPS 出口不同可能提示分流；相同或未获取都不能证明所有流量均经过 VPN。'));
+  const resolvers = Array.isArray(data.dns?.resolvers) ? data.dns.resolvers.filter(item => item.role !== 'observer') : [];
+  const dnsText = resolvers.length ? resolvers.slice(0, 8).map(item => [item.org || item.hostname || item.ip, item.ip, item.country].filter(Boolean).join(' · ')).join('；') : data.dns?.error || data.dns?.verdictDetail || '没有足够结果判断 DNS 解析路径。';
+  $('evidence-list').append(detail('DNS 解析路径', dnsText, '解析器不同不一定代表泄漏；本站不知道你主动配置的 DNS。'));
+  const coverage = document.createElement('p'); coverage.className = 'evidence-item'; coverage.textContent = `可比较权重覆盖 ${result.coverage}% · 缺失项不计分`; $('evidence-list').append(coverage);
+  $('rows').replaceChildren();
+  for (const row of result.rows) {
+    const tr = document.createElement('tr'); tr.dataset.state = row.state;
+    for (const value of [categoryFor(row.key) + ' / ' + row.label, row.before ?? '未获取', row.after ?? '未获取', { same: '相同', changed: '变化', unknown: '不可比较 · 不计分' }[row.state]]) {
+      const td = document.createElement('td'); td.textContent = value; tr.append(td);
+    }
+    $('rows').append(tr);
+  }
+  document.title = '身份关联与 VPN 线索 · 换境看看';
+}
+
+async function createLink() {
+  if (busy) return;
+  busy = true; $('check').disabled = true; $('check-label').textContent = '正在记录环境…';
+  $('setup-status').textContent = '正在读取浏览器特征和本站网络信息';
+  try {
+    const [browser, server] = await Promise.all([collectBrowserSignals(), requestJson('/api/check')]);
+    const signals = { ...browser, ...(server.signals || {}) };
+    pendingLink = testLink(signals);
+    $('setup-status').textContent = '基线已准备好，切换环境后打开链接';
+    openToast(pendingLink);
+  } catch (error) {
+    $('setup-status').textContent = error.name === 'AbortError' ? '连接超时，请重试' : error.message || '准备链接失败，请重试';
+  } finally { busy = false; $('check').disabled = false; $('check-label').textContent = '开始比对'; }
+}
+
+async function runComparison() {
+  if (busy) return;
+  const baseline = decodeBaseline();
+  $('setup-page').hidden = true; $('comparison-page').hidden = false;
+  if (!baseline) { $('status').textContent = '检测链接无效，请回首页重新生成'; return; }
+  busy = true; $('status').textContent = '正在自动比对身份特征、VPN 线索和网络路径…';
+  $('retry').hidden = true;
+  try {
+    const [browser, server, rtc, dns] = await Promise.all([
+      collectBrowserSignals(),
+      requestJson('/api/check?vpn=1').catch(error => ({ signals: {}, vpn: { status: 'unavailable', note: error.message || '本站网络信息暂不可用。' }, diagnostics: {} })),
+      gatherWebRtc().catch(() => ({ addresses: [], status: 'error' })),
+      runDnsCheck().catch(error => ({ error: error.message || 'DNS 检测不可用', resolvers: [], lookups: 0 }))
+    ]);
+    const current = { ...browser, ...(server.signals || {}) };
+    render({ baseline, current, server, vpn: server.vpn, rtc, dns });
+    $('status').textContent = '比对完成；结果只在当前页面显示';
+  } catch (error) {
+    $('status').textContent = error.name === 'AbortError' ? '连接超时，点击重试' : error.message || '比对失败，请重试';
+    $('retry').hidden = false;
+  } finally { busy = false; }
+}
+
+function gatherWebRtc(timeoutMs = 7000) {
   if (!('RTCPeerConnection' in window)) return Promise.resolve({ addresses: [], status: 'unsupported' });
   return new Promise(resolve => {
-    const addresses = new Set();
-    let finished = false;
-    let pc;
-    const finish = status => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      try { pc?.close(); } catch {}
-      resolve({ addresses: [...addresses], status });
-    };
+    const addresses = new Set(); let finished = false, pc;
+    const finish = status => { if (finished) return; finished = true; clearTimeout(timer); try { pc?.close(); } catch {} resolve({ addresses: [...addresses], status }); };
     const timer = setTimeout(() => finish(addresses.size ? 'partial' : 'timeout'), timeoutMs);
     try {
       pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
       pc.createDataChannel('network-check');
       pc.onicecandidate = event => {
-        const candidate = event.candidate;
-        if (!candidate) { finish('complete'); return; }
-        const raw = candidate.candidate || '';
-        const tokens = raw.trim().split(/\s+/);
-        const typeIndex = tokens.indexOf('typ');
+        const candidate = event.candidate; if (!candidate) { finish('complete'); return; }
+        const tokens = (candidate.candidate || '').trim().split(/\s+/); const typeIndex = tokens.indexOf('typ');
         if (typeIndex < 0 || !['srflx', 'prflx'].includes(tokens[typeIndex + 1])) return;
         const address = candidate.address || tokens[4];
-        if (typeof address === 'string' && address && !address.endsWith('.local') && address.includes(':') || typeof address === 'string' && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(address)) addresses.add(address.toLowerCase());
+        if (typeof address === 'string' && address && !address.endsWith('.local') && (address.includes(':') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(address))) addresses.add(address.toLowerCase());
       };
       pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === 'complete') finish('complete'); };
       pc.createOffer().then(offer => pc.setLocalDescription(offer)).catch(() => finish('error'));
@@ -61,137 +231,36 @@ function gatherWebRtc(timeoutMs = 8000) {
 
 function triggerDnsLookup(hostname) {
   return new Promise(resolve => {
-    const img = new Image();
-    let done = false;
+    const img = new Image(); let done = false;
     const finish = () => { if (done) return; done = true; clearTimeout(timer); img.onload = img.onerror = null; resolve(); };
     const timer = setTimeout(finish, 2200);
-    img.referrerPolicy = 'no-referrer';
-    img.onload = finish;
-    img.onerror = finish;
-    img.src = `https://${hostname}/probe.png`;
+    img.referrerPolicy = 'no-referrer'; img.onload = finish; img.onerror = finish; img.src = `https://${hostname}/probe.png`;
   });
 }
-
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-
 async function runDnsCheck() {
-  const setup = await requestJson('/api/dns-start', {}, 15000);
+  const setup = await requestJson('/api/dns-start', 15000);
   const hostnames = Array.isArray(setup.hostnames) ? setup.hostnames : [];
-  await Promise.all(hostnames.map(triggerDnsLookup));
-  await delay(700);
-  let result = await requestJson('/api/dns-result?id=' + encodeURIComponent(setup.testId), {}, 12000);
-  if (result.lookups < hostnames.length) {
-    await delay(1000);
-    result = await requestJson('/api/dns-result?id=' + encodeURIComponent(setup.testId), {}, 12000);
-  }
+  await Promise.all(hostnames.map(triggerDnsLookup)); await delay(700);
+  let result = await requestJson('/api/dns-result?id=' + encodeURIComponent(setup.testId), 12000);
+  if (result.lookups < hostnames.length) { await delay(1000); result = await requestJson('/api/dns-result?id=' + encodeURIComponent(setup.testId), 12000); }
   return { ...result, expectedLookups: hostnames.length };
 }
 
-function row(label, value) {
-  const item = document.createElement('div'); item.className = 'detail-row';
-  const name = document.createElement('span'); name.textContent = label;
-  const content = document.createElement('strong'); content.textContent = value == null || value === '' ? '未获取' : String(value);
-  item.append(name, content); return item;
-}
-
-function resultCard(label, value, detail, state) {
-  const item = document.createElement('article'); item.className = 'result-card'; item.dataset.state = state;
-  const title = document.createElement('span'); title.className = 'label'; title.textContent = label;
-  const result = document.createElement('strong'); result.textContent = value;
-  const note = document.createElement('p'); note.textContent = detail;
-  item.append(title, result, note); return item;
-}
-
-function displayDns(dns) {
-  const list = $('dns-list'); list.replaceChildren();
-  const resolvers = Array.isArray(dns?.resolvers) ? dns.resolvers.filter(item => item.role !== 'observer') : [];
-  $('dns-count').textContent = dns?.lookups != null ? `${dns.lookups}/${dns.expectedLookups ?? '?'} 次查询到达` : '未完成';
-  $('dns-summary').textContent = dns?.verdictStatus === 'inconclusive'
-    ? (dns.lookups ? '探针没有足够证据判断解析器，请把结果视为未知。' : '随机查询没有到达 DNS 探针，可能被网络或浏览器拦截。')
-    : resolvers.length ? `观察到 ${dns.resolverCount ?? resolvers.length} 组 DNS 解析网络。不同网络可能是正常的解析器集群；是否泄漏取决于你配置的预期 DNS。`
-      : dns?.error || '没有观察到 DNS 解析器。';
-  for (const resolver of resolvers) {
-    const item = document.createElement('div'); item.className = 'resolver';
-    const name = document.createElement('strong'); name.textContent = resolver.org || resolver.hostname || resolver.ip || '未知解析器';
-    const address = document.createElement('span');
-    address.textContent = [resolver.ip, resolver.country, resolver.city].filter(Boolean).join(' · ') || '地址信息未提供';
-    const badge = document.createElement('em'); badge.textContent = resolver.status === 'minority' ? '少数查询' : resolver.role === 'observer' ? '转发观察' : resolver.transport || '已响应';
-    item.append(name, address, badge); list.append(item);
-  }
-  if (!resolvers.length) { const empty = document.createElement('p'); empty.className = 'empty-note'; empty.textContent = dns?.error || (dns?.verdictDetail || '解析器信息暂不可用'); list.append(empty); }
-}
-
-function render({ server, rtc, dns, browser }) {
-  $('report').hidden = false;
-  const httpIp = server?.signals?.publicIp || null;
-  const rtcIps = rtc?.addresses || [];
-  const comparable = httpIp ? rtcIps.filter(ip => (ip.includes(':') ? 6 : 4) === (httpIp.includes(':') ? 6 : 4)) : [];
-  const distinct = comparable.filter(ip => ip.toLowerCase() !== httpIp.toLowerCase());
-  const rtcAvailable = rtc?.status === 'complete' || rtc?.status === 'partial';
-  let pathCard;
-  if (!httpIp) pathCard = { value: '本站出口未获取', detail: '本次运行环境没有提供访客 IP。', state: 'unknown' };
-  else if (!rtcAvailable || !rtcIps.length) pathCard = { value: 'WebRTC 未测到公网地址', detail: 'STUN 可能被拦截、浏览器限制，或当前网络未返回候选地址。', state: 'unknown' };
-  else if (distinct.length) pathCard = { value: '发现不同的 WebRTC 出口', detail: `本站看到 ${httpIp}；WebRTC 还看到 ${distinct.join('、')}。可能存在分流或 VPN 未覆盖此路径。`, state: 'warning' };
-  else if (comparable.length) pathCard = { value: 'WebRTC 与本站出口相同', detail: `两条路径都观察到 ${httpIp}；这不代表其他应用或协议也都经过同一出口。`, state: 'ok' };
-  else pathCard = { value: '地址族不同，无法直接比对', detail: `本站看到 ${httpIp}；WebRTC 观察到 ${rtcIps.join('、')}。IPv4/IPv6 路径可能不同。`, state: 'warning' };
-
-  const dnsResolvers = Array.isArray(dns?.resolvers) ? dns.resolvers.filter(item => item.role !== 'observer') : [];
-  const dnsState = dns?.error || !dns?.lookups ? 'unknown' : dns.verdictStatus === 'split' ? 'warning' : 'ok';
-  const dnsValue = dns?.error ? 'DNS 检测不可用' : !dns?.lookups ? '没有测到 DNS 查询' : dns.verdictStatus === 'split' ? '观察到多条解析路径' : `${dns.resolverCount ?? dnsResolvers.length} 组解析器`;
-  const dnsDetail = dns?.error || (dnsResolvers.length
-    ? '已列出实际响应随机查询的解析器；需由你判断是否符合预期设置。'
-    : dns?.verdictDetail || '没有足够结果判断解析器。');
-  $('result-cards').replaceChildren(
-    resultCard('HTTP / HTTPS 出口', httpIp || '未获取', server?.signals?.networkProvider || 'Cloudflare 未提供网络归属', httpIp ? 'ok' : 'unknown'),
-    resultCard('WebRTC / STUN 路径', pathCard.value, pathCard.detail, pathCard.state),
-    resultCard('DNS 解析路径', dnsValue, dnsDetail, dnsState)
-  );
-
-  const network = server?.signals || {};
-  $('network-details').replaceChildren(
-    row('出口 IP', httpIp), row('ASN / 网络运营方', network.networkProvider), row('IP 国家 / 地区', network.networkRegion),
-    row('Cloudflare 接入点（诊断）', network.edgeColo), row('HTTP 协议', network.httpProtocol), row('TLS 版本', network.tlsVersion),
-    row('TLS 密码套件', network.tlsCipher), row('TLS 加密套件摘要', network.tlsClientCiphersSha1),
-    row('TLS 扩展摘要', network.tlsClientExtensionsSha1), row('浏览器压缩格式', network.clientAcceptEncoding),
-    row('连接往返（诊断）', server?.diagnostics?.rttMs == null ? null : `${server.diagnostics.rttMs} ms`),
-    row('WebRTC 公网候选', rtcIps.join('、') || (rtc?.status === 'unsupported' ? '浏览器不支持' : '未获取'))
-  );
-  $('browser-details').replaceChildren(...browser.map(([label, value]) => row(label, value)));
-  displayDns(dns || { error: 'DNS 检测不可用' });
-
-  const anyMismatch = distinct.length > 0 || (rtcIps.length > 0 && comparable.length === 0);
-  const allUnknown = !httpIp && !rtcIps.length && !dnsResolvers.length;
-  $('summary-title').textContent = allUnknown ? '这次没拿到足够信息' : anyMismatch ? '发现网络路径不一致' : '本次没有发现明显的路径差异';
-  $('summary-copy').textContent = anyMismatch
-    ? '请核对 VPN 是否覆盖了 WebRTC 和 IPv6；本次结果提示异常路径，不等于能确认具体原因。'
-    : allUnknown ? '检查权限、浏览器限制或网络阻断后，可以再运行一次。'
-      : '这是本次浏览器访问的快照；未测到异常不代表所有流量都经过同一出口。';
-  document.title = '单次检测报告 · 换境看看';
-  $('report').scrollIntoView({ behavior: 'smooth', block: 'start' });
-}
-
-async function runCheck() {
-  if (busy) return;
-  busy = true;
-  $('check').disabled = true; $('run-again').disabled = true;
-  $('check-label').textContent = '正在同时检测…';
-  $('status').textContent = '正在检查 HTTPS 出口、WebRTC/STUN、DNS 和浏览器环境';
-  $('report').hidden = true;
-  const browser = browserDetails();
-  const serverTask = requestJson('/api/check', {}, 12000).catch(error => ({ error: error.message, signals: {} }));
-  const rtcTask = gatherWebRtc().catch(error => ({ addresses: [], status: error.message }));
-  const dnsTask = runDnsCheck().catch(error => ({ error: error.message, resolvers: [], lookups: 0 }));
-  try {
-    const [server, rtc, dns] = await Promise.all([serverTask, rtcTask, dnsTask]);
-    render({ server, rtc, dns, browser });
-    $('status').textContent = '本次检测完成；结果只保留在当前页面内存中';
-  } catch (error) {
-    $('status').textContent = error.message || '检测失败，请重试';
-  } finally {
-    busy = false; $('check').disabled = false; $('run-again').disabled = false;
-    $('check-label').textContent = '开始一次检测';
-  }
-}
-
-$('check').addEventListener('click', runCheck);
-$('run-again').addEventListener('click', runCheck);
+function closeToast() { $('toast').close(); $('check').focus({ preventScroll: true }); }
+$('check').addEventListener('click', createLink);
+$('retry').addEventListener('click', runComparison);
+$('toast-copy').addEventListener('click', async () => {
+  if (!pendingLink) return;
+  try { await navigator.clipboard.writeText(pendingLink); $('toast-copy').textContent = '已复制 ✓'; $('copy-status').textContent = '切换环境后打开刚复制的链接，结果会自动显示。'; }
+  catch { $('toast-link').focus(); $('toast-link').select(); $('copy-status').textContent = '请手动复制上方链接，再切换环境打开。'; }
+});
+$('toast-link').addEventListener('click', () => $('toast-link').select());
+$('toast-close').addEventListener('click', closeToast);
+$('toast').addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); closeToast(); } });
+$('toast').addEventListener('close', () => { $('toast').hidden = true; });
+window.addEventListener('hashchange', () => {
+  hasBaseline = location.hash.startsWith('#baseline=');
+  if (hasBaseline) runComparison();
+});
+if (hasBaseline) runComparison();

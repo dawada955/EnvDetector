@@ -1,4 +1,4 @@
-// Optional Chrome smoke test. The third-party DNS service and STUN server are mocked.
+// Optional Chrome smoke test. The DNS service is mocked and browser STUN is disabled.
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -35,27 +35,34 @@ async function main() {
     ws.onmessage = event => { const message = JSON.parse(event.data); if (pending.has(message.id)) { const item = pending.get(message.id); pending.delete(message.id); message.error ? item.reject(Error(message.error.message)) : item.resolve(message.result); } };
     const call = (method, params = {}) => new Promise((resolve, reject) => { const id = ++seq; pending.set(id, { resolve, reject }); ws.send(JSON.stringify({ id, method, params })); });
     const evaluate = async expression => { const result = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture: true }); if (result.exceptionDetails) throw Error(JSON.stringify(result.exceptionDetails)); return result.result.value; };
-    async function until(expression) { for (let i = 0; i < 120; i++) { if (await evaluate(expression)) return; await delay(100); } throw Error('Browser timeout: ' + expression); }
+    async function until(expression) { for (let i = 0; i < 120; i++) { if (await evaluate(expression)) return; await delay(100); } throw Error('Browser timeout: ' + expression + ' · ' + await evaluate("JSON.stringify({href:location.href,setup:document.getElementById('setup-page')?.hidden,comparison:document.getElementById('comparison-page')?.hidden,result:document.getElementById('result')?.hidden,status:document.getElementById('status')?.textContent,resources:performance.getEntriesByType('resource').map(item=>item.name)})")); }
 
     await call('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false });
     await call('Page.navigate', { url: 'http://127.0.0.1:' + port + '/' });
-    await until("!!document.getElementById('check') && typeof runCheck === 'function'");
-    assert.equal(await evaluate("document.querySelectorAll('.hero button').length"), 1);
-    assert.equal(await evaluate("document.querySelectorAll('dialog').length"), 0);
-    assert.equal(await evaluate("document.getElementById('report').hidden"), true);
+    await until("!!document.getElementById('check') && typeof createLink === 'function' && window.EnvCompare");
+    assert.equal(await evaluate("document.querySelectorAll('.setup-page button').length"), 1);
+    assert.equal(await evaluate("document.querySelectorAll('dialog').length"), 1);
+    assert.equal(await evaluate("document.getElementById('comparison-page').hidden"), true);
     for (const [width, height] of [[1366, 768], [1280, 720], [390, 844], [375, 667]]) {
       await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 700 });
       assert.equal(await evaluate("document.getElementById('check').getBoundingClientRect().bottom <= innerHeight"), true);
     }
     await evaluate("window.RTCPeerConnection = undefined; window.Image = class { set src(value) { queueMicrotask(() => this.onerror?.()); } };");
     await evaluate("document.getElementById('check').click()");
-    await until("!document.getElementById('report').hidden");
-    assert.equal(await evaluate("document.querySelectorAll('#result-cards .result-card').length"), 3);
-    assert.match(await evaluate("document.getElementById('dns-list').textContent"), /Example DNS/);
-    assert.match(await evaluate("document.getElementById('network-details').textContent"), /WebRTC 公网候选/);
-    assert.match(await evaluate("document.getElementById('summary-title').textContent"), /没有发现明显/);
-    assert.equal(await evaluate("document.querySelectorAll('details').length"), 0);
-    console.log('PASS one-button combined report, DNS evidence rendering and responsive home layout');
+    await until("document.getElementById('toast').open");
+    const link = await evaluate("document.getElementById('toast-link').value");
+    assert.match(link, /#baseline=/);
+    assert.equal(await evaluate("localStorage.length"), 0);
+    await call('Page.addScriptToEvaluateOnNewDocument', { source: "window.RTCPeerConnection = undefined; window.Image = class { set src(value) { queueMicrotask(() => this.onerror?.()); } };" });
+    await call('Page.navigate', { url: link });
+    await until("!document.getElementById('result').hidden");
+    assert.equal(await evaluate("document.querySelectorAll('#cards .card').length"), 6);
+    assert.match(await evaluate("document.getElementById('cards').textContent"), /VPN \/ 代理线索/);
+    assert.equal(await evaluate("vpnCard({ vpn: true, proxy: true, service: 'Example VPN', source: 'proxycheck.io' }, { addresses: [] }, { signals: { publicIp: '203.0.113.1' } }).querySelector('strong').textContent"), '命中 VPN 出口线索');
+    assert.match(await evaluate("document.getElementById('evidence-list').textContent"), /DNS 解析路径/);
+    assert.match(await evaluate("document.getElementById('title').textContent"), /像原来的|还不能判断/);
+    assert.equal(await evaluate("document.getElementById('setup-page').hidden"), true);
+    console.log('PASS linked identity comparison, VPN and network path report, no browser storage, responsive home layout');
   } finally {
     global.fetch = originalFetch;
     if (server.listening) await new Promise(resolve => server.close(resolve));
