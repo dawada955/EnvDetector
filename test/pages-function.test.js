@@ -1,103 +1,78 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const handlersPromise = import('../src/pages-check.mjs');
 
-class FakeD1 {
-  batches = new Map();
-  sessions = new Map();
-
-  prepare(sql) {
-    return {
-      bind: (...values) => ({
-        first: async () => this.first(sql, values),
-        run: async () => this.run(sql, values)
-      })
-    };
-  }
-
-  async first(sql, values) {
-    if (sql.startsWith('SELECT batch_id, signals_json')) return this.batches.get(values[0]) || null;
-    if (sql.startsWith('SELECT batch_id, expires_at FROM sessions')) {
-      const session = this.sessions.get(values[0]);
-      return session?.expires_at > values[1] ? session : null;
-    }
-    assert.fail('Unexpected D1 SELECT: ' + sql);
-  }
-
-  async run(sql, values) {
-    if (sql.startsWith('DELETE FROM sessions WHERE expires_at')) {
-      for (const [token, row] of this.sessions) if (row.expires_at <= values[0]) this.sessions.delete(token);
-      return { meta: { changes: 0 } };
-    }
-    if (sql.startsWith('DELETE FROM sessions WHERE batch_id IN')) {
-      for (const [token, row] of this.sessions) if (this.batches.get(row.batch_id)?.expires_at <= values[0]) this.sessions.delete(token);
-      return { meta: { changes: 0 } };
-    }
-    if (sql.startsWith('DELETE FROM batches')) {
-      for (const [id, row] of this.batches) if (row.expires_at <= values[0]) this.batches.delete(id);
-      return { meta: { changes: 0 } };
-    }
-    if (sql.startsWith('INSERT OR IGNORE INTO batches')) {
-      const [batch_id, signals_json, marker, created_at, expires_at] = values;
-      if (this.batches.has(batch_id)) return { meta: { changes: 0 } };
-      this.batches.set(batch_id, { batch_id, signals_json, marker, created_at, expires_at });
-      return { meta: { changes: 1 } };
-    }
-    if (sql.startsWith('DELETE FROM sessions WHERE token')) return { meta: { changes: Number(this.sessions.delete(values[0])) } };
-    if (sql.startsWith('INSERT INTO sessions')) {
-      const [token, batch_id, expires_at] = values;
-      this.sessions.set(token, { batch_id, expires_at });
-      return { meta: { changes: 1 } };
-    }
-    assert.fail('Unexpected D1 mutation: ' + sql);
-  }
+function request(url = 'https://example.pages.dev/api/check', headers = {}, cf) {
+  const value = new Request(url, { headers });
+  if (cf) Object.defineProperty(value, 'cf', { value: cf });
+  return value;
 }
 
-const handlerPromise = import('../src/pages-check.mjs').then(module => module.onRequestPost);
-function makeRequest(body, headers = {}, cf = {}) {
-  const request = new Request('https://example.pages.dev/api/check', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify(body)
-  });
-  Object.defineProperty(request, 'cf', { value: cf });
-  return request;
-}
-
-test('Pages check stores baseline in D1 and compares Cloudflare visitor IP', async () => {
-  const onRequestPost = await handlerPromise;
-  const DB = new FakeD1();
-  const batch = 'a'.repeat(32);
-  const baseline = await onRequestPost({ request: makeRequest({ batch, mode: 'create', signals: { ua: 'Original', publicIp: '198.51.100.5', networkProvider: 'spoofed', tlsVersion: 'spoofed' } }, { 'CF-Connecting-IP': '203.0.113.1' }, { asn: 64500, asOrganization: 'Example ISP', country: 'CN', regionCode: 'SH', colo: 'SHA', timezone: 'Asia/Shanghai', httpProtocol: 'HTTP/2', clientTcpRtt: 32, tlsVersion: 'TLSv1.3', tlsClientCiphersSha1: 'cipher-hash', tlsClientExtensionsSha1: 'extension-hash' }), env: { DB } });
-  assert.equal(baseline.status, 200);
-  const first = await baseline.json();
-  assert.equal(first.baselineCreated, true);
-  assert.equal(first.signals.publicIp, '203.0.113.1');
-  assert.equal(first.signals.networkProvider, 'AS64500 · Example ISP');
-  assert.equal(first.signals.networkRegion, 'CN · SH');
-  assert.equal(first.signals.tlsVersion, 'TLSv1.3');
-  assert.equal(first.signals.tlsClientCiphersSha1, 'cipher-hash');
-  assert.equal(first.networkDiagnostics.rttMs, 32);
-  assert.equal(first.networkSource, 'pages');
-  assert.match(baseline.headers.get('set-cookie'), /Secure/);
-  assert.equal(DB.batches.size, 1);
-
-  const comparison = await onRequestPost({ request: makeRequest({ batch, mode: 'compare', signals: { ua: 'Changed', publicIp: '203.0.113.1', networkProvider: 'spoofed', tlsVersion: 'spoofed' } }, { 'CF-Connecting-IP': '203.0.113.2' }, { asn: 64501, asOrganization: 'Different ISP', country: 'US', regionCode: 'CA', colo: 'LAX', httpProtocol: 'HTTP/3', clientQuicRtt: 70, tlsVersion: 'TLSv1.2', tlsClientCiphersSha1: 'other-cipher', tlsClientExtensionsSha1: 'other-extension' }), env: { DB } });
-  assert.equal(comparison.status, 200);
-  const result = await comparison.json();
-  assert.equal(result.signals.publicIp, '203.0.113.2');
-  assert.equal(result.signals.networkProvider, 'AS64501 · Different ISP');
-  assert.equal(result.signals.tlsVersion, 'TLSv1.2');
-  assert.equal(result.networkDiagnostics.rttMs, 70);
-  assert.equal(result.result.rows.find(row => row.key === 'publicIp').state, 'changed');
-  assert.equal(result.result.evidence.session, false);
+test('single check returns Cloudflare-observed metadata without a database', async () => {
+  const { onRequestGet } = await handlersPromise;
+  const response = await onRequestGet({ request: request(undefined, { 'CF-Connecting-IP': '203.0.113.12' }, {
+    asn: 64500, asOrganization: 'Example ISP', country: 'CN', regionCode: 'SH', timezone: 'Asia/Shanghai',
+    colo: 'SHA', httpProtocol: 'HTTP/3', tlsVersion: 'TLSv1.3', tlsCipher: 'TLS_AES_128_GCM_SHA256', clientQuicRtt: 26
+  }) });
+  const data = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal(data.signals.publicIp, '203.0.113.12');
+  assert.equal(data.signals.networkProvider, 'AS64500 · Example ISP');
+  assert.equal(data.signals.networkRegion, 'CN · SH');
+  assert.equal(data.signals.tlsVersion, 'TLSv1.3');
+  assert.equal(data.diagnostics.rttMs, 26);
+  assert.equal(data.result, undefined);
 });
 
-test('Pages check rejects malformed requests and reports missing D1 binding', async () => {
-  const onRequestPost = await handlerPromise;
-  const noBinding = await onRequestPost({ request: makeRequest({}), env: {} });
-  assert.equal(noBinding.status, 503);
-  const malformed = await onRequestPost({ request: makeRequest({ batch: 'bad', mode: 'create' }), env: { DB: new FakeD1() } });
-  assert.equal(malformed.status, 400);
-  const invalidMode = await onRequestPost({ request: makeRequest({ batch: 'b'.repeat(32), mode: 'start' }), env: { DB: new FakeD1() } });
-  assert.equal(invalidMode.status, 400);
+test('local or non-Cloudflare requests do not trust a forged visitor-IP header', async () => {
+  const { onRequestGet } = await handlersPromise;
+  const response = await onRequestGet({ request: request(undefined, { 'CF-Connecting-IP': '203.0.113.12' }) });
+  const data = await response.json();
+  assert.equal(data.signals.publicIp, null);
+  assert.equal(data.diagnostics.source, null);
+});
+
+test('DNS start proxies one-use hostnames and omits the probe caller address', async () => {
+  const { onRequestDnsStart } = await handlersPromise;
+  const originalFetch = global.fetch;
+  global.fetch = async url => {
+    assert.equal(String(url), 'https://dnsleak.dev/api/new');
+    return Response.json({ testId: 'abc12345xy', client: { ip: '198.51.100.9' }, hostnames: ['abc12345xy-a01.t.dnsleak.dev', 'evil.example'] });
+  };
+  try {
+    const response = await onRequestDnsStart({});
+    const data = await response.json();
+    assert.equal(response.status, 200);
+    assert.deepEqual(data, { testId: 'abc12345xy', hostnames: ['abc12345xy-a01.t.dnsleak.dev'] });
+    assert.equal(data.client, undefined);
+  } finally { global.fetch = originalFetch; }
+});
+
+test('DNS result validates the one-use test id and omits the relay edge IP', async () => {
+  const { onRequestDnsResult } = await handlersPromise;
+  const originalFetch = global.fetch;
+  let called = false;
+  global.fetch = async url => {
+    called = true;
+    assert.equal(String(url), 'https://dnsleak.dev/api/result/abc12345xy');
+    return Response.json({
+      testId: 'abc12345xy', client: { ip: '198.51.100.9' }, lookups: 6,
+      groups: [{ label: 'Example resolver' }],
+      resolvers: [{ ip: '192.0.2.8', org: 'Example DNS', country: 'CN', role: 'resolver', status: 'matched', transport: 'udp', dnssecOk: true }],
+      verdict: { status: 'no_leak', detail: 'observed one resolver' }
+    });
+  };
+  try {
+    const response = await onRequestDnsResult({ request: request('https://example.pages.dev/api/dns-result?id=abc12345xy') });
+    const data = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(data.resolverCount, 1);
+    assert.equal(data.resolvers[0].org, 'Example DNS');
+    assert.equal(data.client, undefined);
+    assert.equal(data.resolvers[0].ip, '192.0.2.8');
+    const invalid = await onRequestDnsResult({ request: request('https://example.pages.dev/api/dns-result?id=../bad') });
+    assert.equal(invalid.status, 400);
+    assert.equal(called, true);
+  } finally { global.fetch = originalFetch; }
 });

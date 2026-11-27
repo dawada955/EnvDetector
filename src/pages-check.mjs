@@ -1,159 +1,114 @@
-import evaluator from './evaluate.js';
+const dnsService = 'https://dnsleak.dev/api';
 
-const { evaluate, fields } = evaluator;
-const maxBodyBytes = 32768;
-const retentionMs = 30 * 24 * 60 * 60 * 1000;
-const sessionLifetimeSeconds = 30 * 24 * 60 * 60;
-
-function json(value, status = 200, headers = {}) {
+function json(value, status = 200) {
   return new Response(JSON.stringify(value), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
-      'Referrer-Policy': 'no-referrer',
-      ...headers
+      'Referrer-Policy': 'no-referrer'
     }
   });
 }
 
-function randomHex(bytes) {
-  const buffer = new Uint8Array(bytes);
-  crypto.getRandomValues(buffer);
-  return Array.from(buffer, value => value.toString(16).padStart(2, '0')).join('');
+function text(value, max = 128) {
+  return typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null;
 }
 
 function validIp(value) {
   if (typeof value !== 'string' || value.length > 45) return false;
-  const octets = value.split('.');
-  if (octets.length === 4 && octets.every(part => /^\d{1,3}$/.test(part) && Number(part) <= 255)) return true;
-  if (!value.includes(':')) return false;
-  let address = value;
-  if (address.includes('.')) {
-    const index = address.lastIndexOf(':');
-    const tail = address.slice(index + 1).split('.');
-    if (index < 0 || tail.length !== 4 || !tail.every(part => /^\d{1,3}$/.test(part) && Number(part) <= 255)) return false;
-    const first = (Number(tail[0]) * 256 + Number(tail[1])).toString(16);
-    const second = (Number(tail[2]) * 256 + Number(tail[3])).toString(16);
-    address = address.slice(0, index) + ':' + first + ':' + second;
-  }
-  if (!/^[a-f\d:]+$/i.test(address) || address.includes(':::') || (address.match(/::/g) || []).length > 1) return false;
-  const compressed = address.includes('::');
-  const parts = address.split(':').filter(Boolean);
-  if (parts.some(part => part.length > 4)) return false;
-  return compressed ? parts.length < 8 : parts.length === 8;
+  const v4 = value.split('.');
+  if (v4.length === 4 && v4.every(part => /^\d{1,3}$/.test(part) && Number(part) <= 255)) return true;
+  return value.includes(':') && /^[a-f\d:]+$/i.test(value) && !value.includes(':::') && (value.match(/::/g) || []).length <= 1;
 }
 
-function readCookie(request, name) {
-  const entry = (request.headers.get('cookie') || '').split(';').map(value => value.trim()).find(value => value.startsWith(name + '='));
-  const token = entry?.slice(name.length + 1) || '';
-  return /^[a-f0-9]{64}$/.test(token) ? token : null;
+function cfSignals(request) {
+  const cf = request.cf || {};
+  const ip = request.cf ? request.headers.get('cf-connecting-ip') : null;
+  const asn = Number.isInteger(cf.asn) && cf.asn > 0 ? `AS${cf.asn}` : null;
+  const org = text(cf.asOrganization);
+  return {
+    publicIp: validIp(ip) ? ip : null,
+    networkProvider: [asn, org].filter(Boolean).join(' · ') || null,
+    networkRegion: [text(cf.country, 8), text(cf.regionCode, 16)].filter(Boolean).join(' · ') || null,
+    edgeTimezone: text(cf.timezone),
+    edgeColo: text(cf.colo, 8),
+    httpProtocol: text(cf.httpProtocol, 32),
+    tlsVersion: text(cf.tlsVersion, 32),
+    tlsCipher: text(cf.tlsCipher, 128),
+    tlsClientCiphersSha1: text(cf.tlsClientCiphersSha1, 128),
+    tlsClientExtensionsSha1: text(cf.tlsClientExtensionsSha1, 128),
+    clientAcceptEncoding: text(cf.clientAcceptEncoding, 64)
+  };
 }
 
-export async function onRequestPost({ request, env }) {
-  if (!env?.DB) return json({ error: '服务端数据库尚未绑定，请检查 Pages 的 D1 设置。' }, 503);
-  if (request.headers.get('sec-fetch-site') === 'cross-site') return json({ error: '请从检测页面发起请求' }, 403);
-  const origin = request.headers.get('origin');
-  if (origin && origin !== new URL(request.url).origin) return json({ error: '请求来源无效' }, 403);
-  if (!(request.headers.get('content-type') || '').toLowerCase().startsWith('application/json')) return json({ error: '需要 JSON 请求' }, 415);
-  const contentLength = Number(request.headers.get('content-length') || 0);
-  if (contentLength > maxBodyBytes) return json({ error: '请求过大' }, 413);
+export async function onRequestGet({ request }) {
+  const signals = cfSignals(request);
+  const cf = request.cf || {};
+  const rtt = Number.isFinite(cf.clientTcpRtt) ? cf.clientTcpRtt : cf.clientQuicRtt;
+  return json({
+    signals,
+    diagnostics: {
+      rttMs: Number.isFinite(rtt) && rtt >= 0 ? Math.round(rtt) : null,
+      source: signals.publicIp ? 'cloudflare-edge' : null
+    }
+  });
+}
 
-  let input;
+export async function onRequestDnsStart() {
   try {
-    const raw = await request.text();
-    if (new TextEncoder().encode(raw).byteLength > maxBodyBytes) return json({ error: '请求过大' }, 413);
-    input = JSON.parse(raw);
+    const response = await fetch(`${dnsService}/new`, {
+      headers: { Accept: 'application/json' },
+      cf: { cacheTtl: 0, cacheEverything: false }
+    });
+    if (!response.ok) return json({ error: response.status === 429 ? 'DNS 探针正忙，请稍后再试' : 'DNS 探针暂不可用' }, response.status === 429 ? 429 : 502);
+    const result = await response.json();
+    if (!/^[a-z0-9]{8,40}$/.test(result.testId || '') || !Array.isArray(result.hostnames)) return json({ error: 'DNS 探针返回的数据无效' }, 502);
+    const hostnames = result.hostnames.filter(host => typeof host === 'string' && /^[a-z0-9-]+\.t\.dnsleak\.dev$/.test(host));
+    if (!hostnames.length) return json({ error: 'DNS 探针未提供可用的测试域名' }, 502);
+    return json({ testId: result.testId, hostnames });
   } catch {
-    return json({ error: '数据格式错误' }, 400);
+    return json({ error: '连接 DNS 探针失败' }, 502);
   }
-  if (!input || !/^[a-f0-9]{32}$/.test(input.batch || '')) return json({ error: '测试编号格式无效' }, 400);
-  if (!['create', 'compare'].includes(input.mode)) return json({ error: '测试方式无效' }, 400);
+}
 
+export async function onRequestDnsResult({ request }) {
+  const testId = new URL(request.url).searchParams.get('id') || '';
+  if (!/^[a-z0-9]{8,40}$/.test(testId)) return json({ error: 'DNS 测试编号无效' }, 400);
   try {
-    const now = Date.now();
-    await env.DB.prepare('DELETE FROM sessions WHERE expires_at <= ?').bind(now).run();
-    await env.DB.prepare('DELETE FROM sessions WHERE batch_id IN (SELECT batch_id FROM batches WHERE expires_at <= ?)').bind(now).run();
-    await env.DB.prepare('DELETE FROM batches WHERE expires_at <= ?').bind(now).run();
-
-    const batchId = input.batch;
-    const getBaseline = () => env.DB.prepare('SELECT batch_id, signals_json, marker, created_at, expires_at FROM batches WHERE batch_id = ?').bind(batchId).first();
-    let baseline = await getBaseline();
-    if (input.mode === 'compare' && !baseline) return json({ error: '未找到原环境，请返回首页新建测试' }, 404);
-
-    const signals = {};
-    const cloudflareSignalKeys = new Set([
-      'publicIp', 'networkProvider', 'networkRegion', 'edgeColo', 'edgeTimezone', 'httpProtocol',
-      'clientAcceptEncoding', 'tlsVersion', 'tlsClientCiphersSha1', 'tlsClientExtensionsSha1'
-    ]);
-    for (const [key] of fields) {
-      const value = input.signals?.[key];
-      signals[key] = cloudflareSignalKeys.has(key) ? null : typeof value === 'string' && value.length <= 2048 ? value : null;
-    }
-    // Cloudflare supplies these values at the edge. Never trust browser-submitted network metadata.
-    const visitorIp = request.headers.get('cf-connecting-ip');
-    signals.publicIp = validIp(visitorIp) ? visitorIp : null;
-    const cf = request.cf || {};
-    const cfText = value => typeof value === 'string' && value.trim() ? value.trim().slice(0, 128) : null;
-    const asn = Number.isInteger(cf.asn) && cf.asn > 0 ? `AS${cf.asn}` : null;
-    const organization = cfText(cf.asOrganization);
-    signals.networkProvider = [asn, organization].filter(Boolean).join(' · ') || null;
-    signals.networkRegion = [cfText(cf.country), cfText(cf.regionCode)].filter(Boolean).join(' · ') || null;
-    signals.edgeColo = cfText(cf.colo);
-    signals.edgeTimezone = cfText(cf.timezone);
-    signals.httpProtocol = cfText(cf.httpProtocol);
-    signals.clientAcceptEncoding = cfText(cf.clientAcceptEncoding);
-    signals.tlsVersion = cfText(cf.tlsVersion);
-    signals.tlsClientCiphersSha1 = cfText(cf.tlsClientCiphersSha1);
-    signals.tlsClientExtensionsSha1 = cfText(cf.tlsClientExtensionsSha1);
-    const rtt = Number.isFinite(cf.clientTcpRtt) ? cf.clientTcpRtt : cf.clientQuicRtt;
-    const rttMs = Number.isFinite(rtt) && rtt >= 0 ? Math.round(rtt) : null;
-
-    let baselineCreated = false;
-    let markerToWrite = null;
-    if (!baseline && input.mode === 'create') {
-      markerToWrite = randomHex(16);
-      const createdAt = new Date(now).toISOString();
-      const insert = await env.DB.prepare('INSERT OR IGNORE INTO batches (batch_id, signals_json, marker, created_at, expires_at) VALUES (?, ?, ?, ?, ?)')
-        .bind(batchId, JSON.stringify(signals), markerToWrite, createdAt, now + retentionMs).run();
-      baselineCreated = Number(insert.meta?.changes || 0) > 0;
-      baseline = await getBaseline();
-      if (!baseline) throw Error('无法保存测试基线');
-      if (!baselineCreated) markerToWrite = null;
-    }
-
-    const token = readCookie(request, 'env_session');
-    const session = token ? await env.DB.prepare('SELECT batch_id, expires_at FROM sessions WHERE token = ? AND expires_at > ?').bind(token, now).first() : null;
-    const validSession = Boolean(session && session.batch_id === batchId && session.expires_at > now);
-    const marker = typeof input.marker === 'string' && /^[a-f0-9]{32}$/.test(input.marker) ? input.marker : null;
-    const idb = typeof input.idb === 'string' && /^[a-f0-9]{32}$/.test(input.idb) ? input.idb : null;
-    const result = baselineCreated ? null : baseline ? evaluate({ signals: JSON.parse(baseline.signals_json), marker: baseline.marker, idb: baseline.marker }, { signals, marker, idb, validSession }) : null;
-
-    let setCookie;
-    if (baselineCreated || validSession) {
-      const nextToken = randomHex(32);
-      if (validSession) await env.DB.prepare('DELETE FROM sessions WHERE token = ?').bind(token).run();
-      await env.DB.prepare('INSERT INTO sessions (token, batch_id, expires_at) VALUES (?, ?, ?)').bind(nextToken, batchId, now + retentionMs).run();
-      setCookie = `env_session=${nextToken}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${sessionLifetimeSeconds}; Secure`;
-    }
-
-    const networkNote = signals.publicIp
-      ? '出口 IP 来自 Cloudflare 边缘；网络归属和 TLS 摘要是辅助线索，不代表访问者身份。'
-      : '当前运行环境未提供可用的访客 IP；相关项目不计分。';
-    const headers = setCookie ? { 'Set-Cookie': setCookie } : {};
+    const response = await fetch(`${dnsService}/result/${encodeURIComponent(testId)}`, {
+      headers: { Accept: 'application/json' },
+      cf: { cacheTtl: 0, cacheEverything: false }
+    });
+    if (!response.ok) return json({ error: response.status === 429 ? 'DNS 探针正忙' : '暂时拿不到 DNS 检测结果' }, response.status === 429 ? 429 : 502);
+    const result = await response.json();
+    if (result.testId !== testId || !Array.isArray(result.resolvers)) return json({ error: 'DNS 探针返回的数据无效' }, 502);
+    // Deliberately omit the provider's `client` field: its API request reached it from this edge function.
+    const resolvers = result.resolvers.slice(0, 40).map(row => ({
+      ip: text(row.ip, 45),
+      city: text(row.city),
+      country: text(row.country),
+      countryCode: text(row.countryCode, 8),
+      asn: Number.isInteger(row.asn) ? row.asn : null,
+      org: text(row.org),
+      hostname: text(row.hostname),
+      status: text(row.status, 32),
+      role: text(row.role, 16),
+      transport: text(row.transport, 16),
+      dnssecOk: typeof row.dnssecOk === 'boolean' ? row.dnssecOk : null,
+      ecs: text(row.ecs, 64)
+    }));
     return json({
-      baselineCreated,
-      baselineAt: baseline.created_at,
-      result,
-      signals,
-      markerToWrite: baselineCreated ? markerToWrite : null,
-      networkSource: signals.publicIp ? 'pages' : null,
-      networkNote,
-      networkDiagnostics: { colo: signals.edgeColo, rttMs }
-    }, 200, headers);
-  } catch (error) {
-    console.error('Pages check failed:', error?.message || error);
-    return json({ error: '检测失败，请重试或检查 Pages Functions 与 D1 绑定。' }, 500);
+      testId,
+      lookups: Number.isInteger(result.lookups) ? result.lookups : 0,
+      resolverCount: Array.isArray(result.groups) ? result.groups.length : resolvers.length,
+      resolvers,
+      truncated: Boolean(result.truncated),
+      verdictStatus: text(result.verdict?.status, 32),
+      verdictDetail: text(result.verdict?.detail, 500)
+    });
+  } catch {
+    return json({ error: '连接 DNS 探针失败' }, 502);
   }
 }

@@ -1,1 +1,1 @@
-export { onRequestPost } from '../../src/pages-check.mjs';
+export { onRequestGet } from '../../src/pages-check.mjs';

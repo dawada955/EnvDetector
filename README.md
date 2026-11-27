@@ -1,74 +1,47 @@
 # 换境看看
 
-一个用于比较浏览器环境变化的轻量测试站。生产部署使用 Cloudflare Pages Functions 接收请求、使用 D1 保存测试记录；不需要本机安装 cloudflared、启动反向隧道或单独查询 ipify。
-
-## 使用流程
-
-1. 首页点击「开始检查」，记录本站看到的原环境。
-2. 复制检测链接，在切换后的浏览器环境打开。
-3. 结果页自动比较会话、本站存储标记、浏览器特征和 Pages 收到的公网 IP。
+一个面向用户的单次网络路径自测页。用户点击一次后，浏览器并行检查本站 HTTPS 出口、WebRTC/STUN 候选、随机 DNS 查询，以及可读取的浏览器环境，最后在同一页汇总。
 
 ## 检查范围
 
-- 浏览器提交 UA、语言、时区、屏幕、硬件、Canvas 和 WebGL 等可读取特征。
-- 公网 IP 由 Pages Function 从 Cloudflare 提供的 `CF-Connecting-IP` 请求头读取，不信任浏览器提交的 IP 字段；同时比较 Cloudflare 提供的 ASN/运营商、国家/地区和部分 TLS 握手摘要。
-- Cloudflare 接入点、连接往返延迟、HTTP 协议和 IP 归属时区作为诊断信息展示，不计入可疑度；缺失的网络元数据不计分。
-- 只检查本站会话、本站 localStorage / IndexedDB 标记及本页可读取的浏览器信息；不读取其他网站账号或存储，也不读取系统 DNS、MAC、定位、文件、摄像头或麦克风。
-- 这项服务经 Cloudflare 边缘接收请求，可取得该平台提供的网络元数据与部分 TLS 摘要；拿不到访客的原始网络数据包或完整 TLS 指纹，也不代表其他网站的识别结果。
-- 基线和会话记录有效期为 30 天；收到新的检测请求时清理已过期记录。检测链接可查看对应基线，请勿公开分享。
+- Pages Function 从 Cloudflare 边缘读取访客 IP、ASN/网络组织、国家/地区、TLS 元数据、HTTP 协议及连接往返时间。它只代表本次访问本站的路径。
+- 浏览器通过 STUN 收集 WebRTC 的公网候选地址，再与本站 HTTPS 出口按 IP 地址族比较。STUN 连接由 Google STUN 服务接收；该服务可以看到发送过来的网络地址。
+- DNS 探针使用 DNSLeak.dev 的一次性随机域名。浏览器发起解析后，页面经本站 Function 请求结果；DNSLeak.dev 会看到查询解析器地址。其隐私说明称测试结果在内存保留最多 10 分钟，并记录不含访客地址的聚合统计。
+- 本站不会为检测写入 D1、Cookie、localStorage 或 IndexedDB，也不会创建持久化访客档案。API 响应使用 `Cache-Control: no-store`。检测结果只留在当前页面内存中。
+- 缺少、被拦截或超时的探测结果显示为“未获取/未知”，不解释为检测通过。不同 IP 只表示路径不一致，不能单凭它确认 VPN 故障。
+- 仅检查本页可读取的浏览器信息和网络请求；不读其他网站账号或存储、设备文件、MAC、定位、摄像头或麦克风。不会检测浏览器外的其他应用。
 
-可疑度是辅助判断。相同 IP 或浏览器特征不证明是同一用户；缺失项不计分。
+## Cloudflare Pages 部署
 
-## Cloudflare Pages 部署教程
+Pages Functions 随 Git 部署，需要仓库根目录的 `functions/` 和 `src/`。项目的静态输出目录为 `public`，无需构建命令，也不再需要 D1 绑定。
 
-Pages Functions 需要和静态文件一起部署。请用 Git 集成或 Wrangler 部署；Cloudflare Pages 的直接上传不支持 Functions。[Functions 部署说明](https://developers.cloudflare.com/pages/functions/get-started/)
+1. 在 Cloudflare **Workers & Pages** 中连接 GitHub 仓库。
+2. Framework preset 选 `None`，Build command 留空，Build output directory 填 `public`，Root directory 为仓库根目录。
+3. 确认生产分支设为 `main`。提交到 `main` 后，Cloudflare Pages 会自动部署。
+4. 等部署完成后打开项目的生产域名。主域名指向生产部署；哈希子域名是固定版本的部署预览地址。
 
-### 1. 将项目推送到 GitHub
-
-把项目根目录中的 `public/`、`functions/`、`src/` 和 `schema.sql` 一并提交。`functions/api/check.js` 是 `/api/check` 接口入口，`src/pages-check.mjs` 是处理逻辑。不要提交 `data/state.json`、测试截图或 `.tools/` 下的文件。
-
-### 2. 创建 Pages 项目
-
-在 Cloudflare 控制台打开 **Workers & Pages**，选择创建 Pages 项目并连接 GitHub 仓库。构建设置如下：
-
-- Framework preset：None
-- Build command：留空
-- Build output directory：`public`
-- Root directory：仓库根目录
-
-保存后先完成一次部署。Pages 会发布 `public/` 静态页面，并从仓库根目录加载 `functions/` 路由。
-
-### 3. 创建 D1 数据库
-
-在控制台 **Workers & Pages → D1** 创建数据库，例如命名为 `huanjing-kankan`。打开数据库的 Console，把项目根目录 `schema.sql` 中的 SQL 全部执行一次，建立基线和会话表。
-
-### 4. 绑定 D1
-
-打开 Pages 项目 **Settings → Functions → D1 database bindings**，添加绑定：
-
-- Variable name：`DB`
-- D1 database：选择刚创建的数据库
-
-保存设置后重新部署，让 Function 使用新的绑定。预览环境若要单独测试，也要为 Preview 配置 D1 绑定。
-
-### 5. 验证
-
-打开 Pages 分配的 `*.pages.dev` 地址，开始一次测试并复制链接；在另一浏览器环境打开链接，确认结果自动显示且网络项显示本站收到的 IP。若接口提示「服务端数据库尚未绑定」，检查 D1 变量名是否为 `DB`，然后重新部署。
+不需要 D1 数据库。之前创建的 D1 若还有其他用途可继续保留；本版本不再访问它。
 
 ## 本机开发
 
-需要 Node.js 18 或更新版本。运行 `npm start` 后打开 http://localhost:3000。此本地 Node 服务使用 `data/state.json`，仅用于前端和接口开发；未经过 Cloudflare Pages 的请求不会有可信的访客 IP，因此公网 IP 项会显示未获取。生产部署请按上面的 Pages 步骤配置 D1。
+需要 Node.js 18 或更新版本：
 
-运行测试：
+```sh
+npm start
+```
+
+打开 http://localhost:3000。非 Cloudflare 环境不会信任伪造的 `CF-Connecting-IP` 请求头，因此本站出口 IP 显示未获取；浏览器 STUN 和 DNS 检测需要联网访问对应探针。
+
+测试：
 
 ```sh
 npm test
 ```
 
-启动本机服务后，可运行 Chrome 冒烟测试：
+可选 Chrome 冒烟测试（不访问第三方 STUN/DNS 服务；对它们使用模拟响应）：
 
 ```sh
 node scripts/browser-smoke.js
 ```
 
-可通过 `CHROME` 环境变量指定 Chrome 可执行文件路径。浏览器截图保存在 `data/`。
+可通过 `CHROME` 环境变量指定 Chrome 可执行文件路径。
