@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>换境看看</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+<main>
+  <header><a class="brand" href="/">◈ <span>换境看看</span></a><span class="badge">ENV OBSERVER</span></header>
+  <section id="setup-page" class="setup-page">
+    <div class="hero-mark" aria-hidden="true">◎</div>
+    <p class="eyebrow">换个环境，再看看。</p>
+    <h1>这次换得干净吗？</h1>
+    <p class="intro">先记录本站看到的当前环境。</p>
+    <button id="check" class="primary"><span id="check-label">开始检查</span><span class="button-arrow" aria-hidden="true">↗</span></button>
+    <p id="setup-status" class="setup-status" role="status" aria-live="polite">点击后记录当前环境</p>
+    <div class="journey"><span><b>1</b> 记录当前环境</span><i>→</i><span><b>2</b> 复制链接</span><i>→</i><span><b>3</b> 换环境打开</span></div>
+    <p class="privacy">只检查本站收到的信息和本页可读取的浏览器特征。</p>
+  </section>
+  <section id="comparison-page" hidden>
+    <div class="page-heading"><div><p class="eyebrow">ENVIRONMENT REPORT</p><h1>这次换得干净吗？</h1></div><a href="/" class="new-link">再查一次 ↗</a></div>
+    <p id="status" class="report-status" role="status" aria-live="polite">正在自动对比…</p>
+    <button id="retry" hidden>重试</button>
+    <section id="result" class="result" hidden><div class="result-head"><div><h2 id="title"></h2><p id="subtitle"></p></div><div class="rating"><span>关联可疑度</span><strong id="score">—</strong></div></div><p id="reason" class="reason"></p><div class="cards" id="cards"></div><p id="network" class="network-note"></p></section>
+    <section id="report-details" class="extended" hidden>
+      <section class="detail-block"><div class="section-heading"><h2>哪里还像原来的？</h2><span>逐类说明</span></div><div id="evidence-list" class="evidence-list"></div></section>
+      <section id="signal-details" class="detail-block"><div class="section-heading"><h2>全部指标</h2><span>原始基线 → 当前环境</span></div><div class="table-wrap"><table><thead><tr><th>分类 / 指标</th><th>原始基线</th><th>当前环境</th><th>结论</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+      <section class="detail-block help"><h2>关于结果</h2><p>相同特征不等于同一人，可疑度较低也不代表匿名。缺失项不计分。</p><p>只检查本站会话、存储和浏览器特征。公网 IP 来自 Cloudflare Pages 收到的请求，仅代表这次访问。检测链接可查看基线，请勿公开分享。</p><p>访问 IP、浏览器特征、基线和会话记录保存在本站 D1 数据库，最长保留 30 天，之后失效。</p></section>
+    </section>
+    <footer>启发式评价 · 不代表其他网站的识别结果</footer>
+  </section>
+</main>
+<dialog id="toast" aria-labelledby="toast-title" aria-describedby="toast-text" hidden>
+  <button id="toast-close" class="toast-close" aria-label="关闭提示">×</button>
+  <span class="toast-step">下一步</span><h2 id="toast-title">链接准备好了</h2>
+  <p id="toast-text">复制后，切换环境再打开。结果会自动显示。</p>
+  <input id="toast-link" aria-label="检测链接" readonly>
+  <button id="toast-copy" class="primary">复制检测链接 <span aria-hidden="true">↗</span></button>
+  <p id="copy-status" class="copy-status" aria-live="polite"></p>
+</dialog>
+</body>
+</html>
