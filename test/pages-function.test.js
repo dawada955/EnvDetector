@@ -55,6 +55,35 @@ test('VPN intelligence is only queried for the result view and reports VPN/proxy
   } finally { global.fetch = originalFetch; }
 });
 
+test('VPN intelligence surfaces provider denials instead of hiding them as an unknown result', async () => {
+  const { onRequestGet } = await handlersPromise;
+  const originalFetch = global.fetch;
+  global.fetch = async () => Response.json({ status: 'denied', message: 'Daily query limit reached' });
+  try {
+    const response = await onRequestGet({
+      request: request('https://example.pages.dev/api/check?vpn=1', { 'CF-Connecting-IP': '203.0.113.12' }, { asn: 64500 })
+    });
+    const data = await response.json();
+    assert.equal(data.vpn.status, 'unavailable');
+    assert.match(data.vpn.note, /Daily query limit reached/);
+  } finally { global.fetch = originalFetch; }
+});
+
+test('VPN intelligence accepts boolean flags from newer provider responses', async () => {
+  const { onRequestGet } = await handlersPromise;
+  const originalFetch = global.fetch;
+  global.fetch = async () => Response.json({ status: 'ok', '203.0.113.12': { proxy: false, vpn: false, type: 'Residential' } });
+  try {
+    const response = await onRequestGet({
+      request: request('https://example.pages.dev/api/check?vpn=1', { 'CF-Connecting-IP': '203.0.113.12' }, { asn: 64500 })
+    });
+    const data = await response.json();
+    assert.equal(data.vpn.status, 'clear');
+    assert.equal(data.vpn.vpn, false);
+    assert.equal(data.vpn.proxy, false);
+  } finally { global.fetch = originalFetch; }
+});
+
 test('DNS start proxies one-use hostnames and omits the probe caller address', async () => {
   const { onRequestDnsStart } = await handlersPromise;
   const originalFetch = global.fetch;

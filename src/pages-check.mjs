@@ -16,6 +16,14 @@ function text(value, max = 128) {
   return typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null;
 }
 
+function flag(value) {
+  if (typeof value === 'boolean') return value;
+  if (typeof value !== 'string') return null;
+  if (value.toLowerCase() === 'yes') return true;
+  if (value.toLowerCase() === 'no') return false;
+  return null;
+}
+
 function validIp(value) {
   if (typeof value !== 'string' || value.length > 45) return false;
   const v4 = value.split('.');
@@ -53,13 +61,24 @@ async function privacyLookup(ip, apiKey) {
   const timeout = setTimeout(() => controller.abort(), 6000);
   try {
     const response = await fetch(url, { headers: { Accept: 'application/json' }, signal: controller.signal, cf: { cacheTtl: 0, cacheEverything: false } });
-    if (!response.ok) return { status: 'unavailable', note: 'VPN 情报服务暂时无法查询。' };
-    const data = await response.json();
-    const row = data[ip];
-    if (!row || !['ok', 'warning'].includes(data.status) || typeof row.proxy !== 'string') return { status: 'unavailable', note: 'VPN 情报服务没有返回可判断的结果。' };
+    const data = await response.json().catch(() => null);
+    const resultStatus = text(data?.status, 32)?.toLowerCase() || '未知状态';
+    const serviceMessage = text(data?.message || data?.error, 180);
+    if (!response.ok) {
+      return { status: 'unavailable', note: `VPN 情报服务返回 HTTP ${response.status}${serviceMessage ? `：${serviceMessage}` : `（${resultStatus}）`}` };
+    }
+    if (!data || typeof data !== 'object') return { status: 'unavailable', note: 'VPN 情报服务返回的内容无法解析。' };
+    const row = data[ip] || Object.entries(data).find(([address]) => address.toLowerCase() === ip.toLowerCase())?.[1];
+    if (!['ok', 'warning'].includes(resultStatus)) {
+      return { status: 'unavailable', note: serviceMessage ? `VPN 情报服务反馈：${serviceMessage}` : `VPN 情报服务状态为“${resultStatus}”，暂时无法判断。` };
+    }
+    const proxyFlag = flag(row?.proxy);
+    if (!row || proxyFlag === null) {
+      return { status: 'unavailable', note: serviceMessage ? `VPN 情报服务反馈：${serviceMessage}` : `VPN 情报服务状态为“${resultStatus}”，但没有返回可判断的 IP 标记。` };
+    }
     const type = text(row.type, 48);
-    const vpn = type?.toLowerCase() === 'vpn' || row.vpn === 'yes';
-    const proxy = row.proxy.toLowerCase() === 'yes';
+    const vpn = type?.toLowerCase() === 'vpn' || flag(row.vpn) === true;
+    const proxy = proxyFlag;
     const hosting = type?.toLowerCase() === 'datacenter';
     return {
       status: vpn || proxy ? 'flagged' : 'clear',
