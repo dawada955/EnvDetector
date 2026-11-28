@@ -126,6 +126,20 @@ function vpnCard(vpn, rtc, server) {
   return item;
 }
 
+function rtcSummary(rtc) {
+  const addresses = Array.isArray(rtc?.addresses) ? rtc.addresses : [];
+  if (addresses.length) return `观察到公网候选地址：${addresses.join('、')}`;
+  switch (rtc?.status) {
+    case 'complete': return '候选收集已完成，但没有观察到公网候选地址。';
+    case 'partial': return '候选收集超时；目前没有可显示的公网候选地址。';
+    case 'timeout': return '等待 STUN 结果超时，未能判断公网候选地址；网络或浏览器隐私设置可能阻止了检测。';
+    case 'stun-error': return 'STUN 服务连接报错，未能判断公网候选地址。';
+    case 'unsupported': return '当前浏览器未开放 WebRTC 接口，无法检查。';
+    case 'error': return 'WebRTC 检查执行失败，未能判断公网候选地址。';
+    default: return '没有取得 WebRTC 检查结果。';
+  }
+}
+
 const categoryFor = key => ['publicIp', 'networkProvider', 'networkRegion', 'edgeColo', 'edgeTimezone', 'httpProtocol', 'clientAcceptEncoding', 'tlsVersion', 'tlsClientCiphersSha1', 'tlsClientExtensionsSha1'].includes(key) ? '网络线索' : ['ua', 'language', 'timezone'].includes(key) ? '浏览器设置' : '设备样子';
 
 function detail(title, reason, note = '') {
@@ -157,8 +171,7 @@ function render(data) {
   const vpnFlags = [['VPN', vpn.vpn], ['代理', vpn.proxy], ['Tor', vpn.tor], ['中继', vpn.relay], ['托管网络', vpn.hosting]]
     .filter(([, value]) => typeof value === 'boolean').map(([label, value]) => `${label}${value ? '：命中' : '：未命中'}`);
   $('evidence-list').append(detail('VPN / 代理 IP 情报', vpn.note || '暂未取得情报结果。', [...vpnFlags, vpn.service, vpn.source].filter(Boolean).join(' · ')));
-  const rtcIps = data.rtc?.addresses || [];
-  $('evidence-list').append(detail('WebRTC / STUN', rtcIps.length ? `观察到 ${rtcIps.join('、')}` : '未观察到公网候选地址。', '与本站 HTTPS 出口不同可能提示分流；相同或未获取都不能证明所有流量均经过 VPN。'));
+  $('evidence-list').append(detail('WebRTC / STUN', rtcSummary(data.rtc), 'WebRTC 地址与本站 HTTPS 出口不同可能提示分流；相同或未获取都不能证明所有流量均经过 VPN。'));
   const resolvers = Array.isArray(data.dns?.resolvers) ? data.dns.resolvers.filter(item => item.role !== 'observer') : [];
   const dnsText = resolvers.length ? resolvers.slice(0, 8).map(item => [item.org || item.hostname || item.ip, item.ip, item.country].filter(Boolean).join(' · ')).join('；') : data.dns?.error || data.dns?.verdictDetail || '没有足够结果判断 DNS 解析路径。';
   $('evidence-list').append(detail('DNS 解析路径', dnsText, '解析器不同不一定代表泄漏；本站不知道你主动配置的 DNS。'));
@@ -215,12 +228,18 @@ async function runComparison() {
 function gatherWebRtc(timeoutMs = 7000) {
   if (!('RTCPeerConnection' in window)) return Promise.resolve({ addresses: [], status: 'unsupported' });
   return new Promise(resolve => {
-    const addresses = new Set(); let finished = false, pc;
-    const finish = status => { if (finished) return; finished = true; clearTimeout(timer); try { pc?.close(); } catch {} resolve({ addresses: [...addresses], status }); };
+    const addresses = new Set(); let finished = false, stunFailed = false, pc;
+    const finish = status => {
+      if (finished) return;
+      finished = true; clearTimeout(timer); try { pc?.close(); } catch {}
+      const finalStatus = !addresses.size && stunFailed && ['complete', 'timeout'].includes(status) ? 'stun-error' : status;
+      resolve({ addresses: [...addresses], status: finalStatus });
+    };
     const timer = setTimeout(() => finish(addresses.size ? 'partial' : 'timeout'), timeoutMs);
     try {
       pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
       pc.createDataChannel('network-check');
+      pc.onicecandidateerror = () => { stunFailed = true; };
       pc.onicecandidate = event => {
         const candidate = event.candidate; if (!candidate) { finish('complete'); return; }
         const tokens = (candidate.candidate || '').trim().split(/\s+/); const typeIndex = tokens.indexOf('typ');
