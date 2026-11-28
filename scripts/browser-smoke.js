@@ -58,9 +58,12 @@ async function main() {
     await until("!document.getElementById('result').hidden");
     assert.equal(await evaluate("document.querySelectorAll('#cards .card').length"), 6);
     assert.match(await evaluate("document.getElementById('cards').textContent"), /VPN \/ 代理线索/);
+    assert.match(await evaluate("document.getElementById('score').textContent"), /^\d+%$/);
+    assert.match(await evaluate("document.getElementById('grade').textContent"), /较低|中|较高|非常高/);
+    assert.match(await evaluate("document.getElementById('combination').textContent"), /组合判断：/);
     assert.equal(await evaluate("vpnCard({ vpn: true, proxy: true, service: 'Example VPN', source: 'proxycheck.io' }, { addresses: [] }, { signals: { publicIp: '203.0.113.1' } }).querySelector('strong').textContent"), '命中 VPN 出口线索');
     assert.match(await evaluate("document.getElementById('evidence-list').textContent"), /DNS 解析路径/);
-    assert.match(await evaluate("document.getElementById('title').textContent"), /像原来的|还不能判断/);
+    assert.match(await evaluate("document.getElementById('title').textContent"), /多项特征和原来对上了|这回和原来的环境很像|还不能判断/);
     assert.equal(await evaluate("document.getElementById('setup-page').hidden"), true);
     console.log('PASS linked identity comparison, VPN and network path report, no browser storage, responsive home layout');
   } finally {

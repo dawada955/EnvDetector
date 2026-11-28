@@ -6,14 +6,40 @@ test('same browser and network signals produce a high association score with exa
   const baseline = { ua: 'Browser A', platform: 'OS A', publicIp: '203.0.113.7', canvas: 'canvas-a' };
   const result = compare(baseline, { ...baseline });
   assert.equal(result.similarity, 100);
+  assert.equal(result.probability, 100);
+  assert.equal(result.level, 'very-high');
+  assert.equal(result.suspicion, '非常高');
   assert.equal(result.groups.find(group => group.id === 'network_ip').status, '公网 IP 完全相同');
   assert.equal(result.rows.find(row => row.key === 'canvas').state, 'same');
+});
+
+test('weighted grades progress through low, medium, high and very high', () => {
+  const baseline = Object.fromEntries(fields.map(([key]) => [key, `base-${key}`]));
+  function resultWithMatches(keys) {
+    const matching = new Set(keys);
+    const current = Object.fromEntries(fields.map(([key]) => [key, matching.has(key) ? `base-${key}` : `changed-${key}`]));
+    return compare(baseline, current);
+  }
+  assert.equal(resultWithMatches(['publicIp']).level, 'low');
+  assert.equal(resultWithMatches(fields.filter(([key]) => !['canvas', 'gpu', 'publicIp'].includes(key)).map(([key]) => key)).level, 'medium');
+  assert.equal(resultWithMatches(fields.filter(([key]) => key !== 'publicIp').map(([key]) => key)).level, 'high');
+  assert.equal(resultWithMatches(fields.map(([key]) => key)).level, 'very-high');
+});
+
+test('multiple independent matching signals can satisfy a combined association condition', () => {
+  const baseline = Object.fromEntries(fields.map(([key]) => [key, `base-${key}`]));
+  const current = { ...baseline, publicIp: 'changed-ip' };
+  const result = compare(baseline, current);
+  assert.equal(result.combinationStatus.state, 'strong');
+  assert.equal(result.combinationStatus.label, '达到较强关联条件');
+  assert.ok(result.satisfiedCombinations.some(rule => rule.id === 'canvas_gpu_screen'));
 });
 
 test('missing values remain unknown and do not create a false difference', () => {
   const result = compare({}, {});
   assert.equal(result.similarity, null);
   assert.equal(result.suspicion, '证据不足');
+  assert.equal(result.level, 'insufficient');
   assert.equal(result.changed, 0);
   assert.equal(result.coverage, 0);
 });

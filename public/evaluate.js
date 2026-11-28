@@ -21,6 +21,14 @@
     { id: 'browser', label: '浏览器设置', keys: ['ua', 'language', 'timezone'], note: '浏览器配置可能由多人共享，不作为唯一身份标识。' }
   ];
 
+  // These are AND conditions across different signal families. They are stronger
+  // than a single matching value, but still remain heuristic evidence.
+  const combinations = [
+    { id: 'ip_canvas', label: '出口 IP + Canvas', keys: ['publicIp', 'canvas'], note: '出口路径和渲染摘要同时相同，达到较强关联条件。' },
+    { id: 'canvas_gpu_screen', label: 'Canvas + WebGL + 屏幕', keys: ['canvas', 'gpu', 'screen'], note: '渲染、图形设备和屏幕参数同时相同，达到较强设备关联条件。' },
+    { id: 'browser_device_network', label: '浏览器 + 设备 + 网络归属', keys: ['ua', 'screen', 'networkProvider'], note: '浏览器、设备和网络归属同时相同，达到中强关联条件。' }
+  ];
+
   function compare(baseline, current) {
     let same = 0, total = 0;
     const rows = fields.map(([key, label, weight]) => {
@@ -29,7 +37,13 @@
       if (comparable) { total += weight; if (before === after) same += weight; }
       return { key, label, before, after, state: comparable ? (before === after ? 'same' : 'changed') : 'unknown', weight };
     });
+    const maxWeight = fields.reduce((sum, field) => sum + field[2], 0);
     const similarity = total ? Math.round(same / total * 100) : null;
+    // This weighted score is presented as a heuristic likelihood estimate, not
+    // a statistically calibrated probability. Calibration requires labeled
+    // real-world examples; missing values are excluded from the match ratio.
+    const probability = total ? Math.round(same / total * 100) : null;
+    const coverage = maxWeight ? Math.round(total / maxWeight * 100) : 0;
     const changed = rows.filter(row => row.state === 'changed' && row.weight > 0).length;
     const groups = categories.map(category => {
       const selected = rows.filter(row => category.keys.includes(row.key));
@@ -50,10 +64,26 @@
         : clauses.join('；') + (clauses.length ? '。' : '暂时没有可比较的线索。');
       return { id: category.id, label: category.label, state, status, reason, matches, changes, missing, note: category.note };
     });
-    const suspicion = similarity === null ? '证据不足' : similarity >= 80 ? '较高' : similarity >= 45 ? '中' : '较低';
-    const title = similarity === null ? '还不能判断，信息还不够' : similarity >= 80 ? '这回看起来还挺像原来的' : changed ? '有些地方变了，还得再看' : '暂时没找到明显关联';
-    const coverage = Math.round(total / fields.reduce((sum, field) => sum + field[2], 0) * 100);
-    return { rows, groups, similarity, coverage, suspicion, title, changed };
+    const matched = new Set(rows.filter(row => row.state === 'same').map(row => row.key));
+    const satisfiedCombinations = combinations.filter(rule => rule.keys.every(key => matched.has(key)));
+    const matchedCategories = categories.filter(category => category.keys.some(key => matched.has(key))).map(category => category.label);
+    const combined = satisfiedCombinations[0] || null;
+    const combinationStatus = combined
+      ? { state: 'strong', label: '达到较强关联条件', reason: combined.label + '同时相同。', matched: combined.keys, note: combined.note }
+      : matchedCategories.length >= 2
+        ? { state: 'partial', label: '有多类线索相同', reason: matchedCategories.join('、') + '有相同项，但尚未满足预设强组合。', matched: [], note: '多个弱线索可以叠加，但不能单独确认同一访问者。' }
+        : { state: 'none', label: '尚未达到组合条件', reason: '当前只有单类线索或可比较信息不足。', matched: [], note: '缺失项不判为变化，也不作为通过依据。' };
+    const sufficientCoverage = coverage >= 25;
+    const level = probability === null || !sufficientCoverage ? 'insufficient'
+      : probability >= 85 ? 'very-high'
+        : probability >= 65 ? 'high'
+          : probability >= 35 ? 'medium' : 'low';
+    const suspicion = { insufficient: '证据不足', low: '较低', medium: '中', high: '较高', 'very-high': '非常高' }[level];
+    const title = level === 'insufficient' ? '还不能判断，信息还不够'
+      : combined ? '有多项特征和原来对上了'
+        : level === 'very-high' ? '这回和原来的环境很像'
+          : changed ? '有些地方变了，还得再看' : '暂时没找到明显关联';
+    return { rows, groups, similarity, probability, coverage, suspicion, level, title, changed, combinations, satisfiedCombinations, matchedCategories, combinationStatus };
   }
-  return { fields, compare };
+  return { fields, categories, combinations, compare };
 });

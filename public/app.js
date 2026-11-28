@@ -140,14 +140,19 @@ function render(data) {
   const result = EnvCompare.compare(data.baseline.signals, data.current);
   $('result').hidden = false; $('report-details').hidden = false;
   $('title').textContent = result.title;
-  $('score').textContent = result.suspicion;
-  $('subtitle').textContent = `${result.changed} 项变化 · 特征相似度 ${result.similarity ?? '—'}% · 可比较覆盖 ${result.coverage}%`;
+  $('rating').dataset.level = result.level;
+  $('score').textContent = result.probability === null || result.level === 'insufficient' ? '—' : `${result.probability}%`;
+  $('grade').textContent = result.suspicion;
+  $('subtitle').textContent = `${result.changed} 项变化 · 加权匹配 ${result.similarity ?? '—'}% · 可比较覆盖 ${result.coverage}%`;
   $('cards').replaceChildren(...result.groups.map(group => card(group, { ...data, baseline: data.baseline })), vpnCard(data.vpn, data.rtc, data.server));
   const linked = result.groups.filter(group => group.state === 'similar' || group.state === 'linked').map(group => group.label);
   $('reason').textContent = linked.length ? '还像原来的地方：' + linked.join('、') : '暂时没找到明显关联线索';
+  $('combination').dataset.state = result.combinationStatus.state;
+  $('combination').textContent = `组合判断：${result.combinationStatus.label} · ${result.combinationStatus.reason}`;
   $('network').textContent = data.server?.signals?.publicIp ? `本站看到的当前公网 IP：${data.server.signals.publicIp}` : '本站未获取到当前公网 IP；这一项不计入可疑度。';
   $('evidence-list').replaceChildren();
   for (const group of result.groups) $('evidence-list').append(detail(`${group.label} · ${group.status}`, group.reason, group.note));
+  $('evidence-list').append(detail(`多指标组合 · ${result.combinationStatus.label}`, result.combinationStatus.reason, result.combinationStatus.note));
   const vpn = data.vpn || {};
   const vpnFlags = [['VPN', vpn.vpn], ['代理', vpn.proxy], ['Tor', vpn.tor], ['中继', vpn.relay], ['托管网络', vpn.hosting]]
     .filter(([, value]) => typeof value === 'boolean').map(([label, value]) => `${label}${value ? '：命中' : '：未命中'}`);
